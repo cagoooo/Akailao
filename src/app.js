@@ -554,10 +554,34 @@ function looksLikeApiKey(key) {
 // 學生是匿名登入、不會用到 AI；老師用自己的 Gemini 金鑰（直連 Google）不受影響。
 const AI_LOGIN_REQUIRED_MSG = 'AI 功能需要老師用 Google 帳號登入';
 
-function isGoogleTeacherSignedIn() {
-    const u = auth.currentUser;
+function isGoogleTeacherSignedIn(u = auth.currentUser) {
     return !!u && !u.isAnonymous && Array.isArray(u.providerData)
         && u.providerData.some(p => p && p.providerId === 'google.com');
+}
+
+// 🆕 [V4.7.16] Firebase Auth 在手機慢速連線下偶爾會先回報彈窗已關閉，稍後才完成 Google 登入。
+//     等待登入狀態最多 5 秒；若 Google 身分已成功寫入，讓呼叫端接續登入，不把成功誤當取消。
+function waitForGoogleTeacherAfterPopupClose(timeoutMs = 5000) {
+    if (isGoogleTeacherSignedIn()) return Promise.resolve(auth.currentUser);
+    return new Promise(resolve => {
+        let unsubscribe = null;
+        let shouldUnsubscribe = false;
+        let settled = false;
+        let timer;
+        const finish = (user) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (unsubscribe) unsubscribe();
+            else shouldUnsubscribe = true;
+            resolve(isGoogleTeacherSignedIn(user) ? user : null);
+        };
+        timer = setTimeout(() => finish(null), timeoutMs);
+        unsubscribe = onAuthStateChanged(auth, user => {
+            if (isGoogleTeacherSignedIn(user)) finish(user);
+        }, () => finish(null));
+        if (shouldUnsubscribe) unsubscribe();
+    });
 }
 
 function hideAiLoginRequired() {
@@ -603,6 +627,22 @@ async function signInTeacherForAi() {
         hideAiLoginRequired();
         showMessage('✅ 已用 Google 帳號登入，可以使用 AI 功能了，請再按一次 AI 按鈕。', 'success', 6000);
     } catch (error) {
+        if (error.code === 'auth/popup-closed-by-user') {
+            try {
+                const recoveredUser = await waitForGoogleTeacherAfterPopupClose();
+                if (recoveredUser) {
+                    currentTeacherGoogleUser = recoveredUser;
+                    updateTeacherProfileUI();
+                    await loadTeacherProfile(recoveredUser.uid);
+                    hideAiLoginRequired();
+                    showMessage('✅ 已用 Google 帳號登入，可以使用 AI 功能了，請再按一次 AI 按鈕。', 'success', 6000);
+                }
+            } catch (recoveryError) {
+                console.error('[AI] Google 登入後載入教師資料失敗:', recoveryError);
+                showMessage(`Google 已登入，但教師資料載入失敗：${recoveryError.message}`, 'error', 8000);
+            }
+            return;
+        }
         if (error.code !== 'auth/popup-closed-by-user' && error.code !== 'auth/cancelled-popup-request') {
             console.error('[AI] Google 登入失敗:', error);
             showMessage(`Google 登入失敗：${error.message}`, 'error', 8000);
@@ -11880,8 +11920,24 @@ function setupEventListeners() {
             await loadTeacherProfile(result.user.uid);
             showView('teacherClassroomCode');
         } catch (error) {
+            if (error.code === 'auth/popup-closed-by-user') {
+                try {
+                    const recoveredUser = await waitForGoogleTeacherAfterPopupClose();
+                    if (recoveredUser) {
+                        currentTeacherGoogleUser = recoveredUser;
+                        updateTeacherProfileUI();
+                        await loadTeacherProfile(recoveredUser.uid);
+                        showView('teacherClassroomCode');
+                    }
+                } catch (recoveryError) {
+                    console.error('[Teacher] Google 登入後載入教師資料失敗:', recoveryError);
+                    showMessage(`Google 已登入，但教師資料載入失敗：${recoveryError.message}`, 'error', 8000);
+                }
+                _teacherAuthInProgress = false;
+                return;
+            }
             _teacherAuthInProgress = false;
-            if (error.code !== 'auth/popup-closed-by-user' && error.code !== 'auth/cancelled-popup-request') {
+            if (error.code !== 'auth/cancelled-popup-request') {
                 console.error('[Teacher] Google 登入失敗:', error);
                 showMessage(`Google 登入失敗：${error.message}`, 'error');
             }
@@ -15887,6 +15943,10 @@ const ErrorReporter = (() => {
             //     套件自己沒接住，瀏覽器就當成未處理錯誤（班級小管家 2026-11-26 清晨推了兩張「錯誤: cancelled」）。
             //     不影響使用；只排除「單純一串 cancelled 文字」，錯誤物件照常回報。
             if (reason === 'cancelled') return;
+            // 🆕 [V4.7.16] Firebase Auth 手機彈窗慢速登入的已知競速：登入成功後 SDK 晚到回呼又拋內部斷言。
+            //     若 Google 身分已登入，這張錯誤通知是誤報；真正未登入的錯誤仍照常上報。
+            if (/INTERNAL ASSERTION FAILED: Pending promise was never set/i.test(String(reason?.message || reason || ''))
+                && isGoogleTeacherSignedIn()) return;
             if (_isExtensionOnly(reason?.stack)) return;
             const msg = reason?.message || String(reason ?? '');
             report('promise', msg, { stack: reason?.stack });
