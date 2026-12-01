@@ -678,8 +678,8 @@ function reserveSharedAiCall(featureLabel = 'AI 出題') {
 
     const usedToday = readSharedAiUsedToday();
     if (usedToday >= AI_SHARED_RATE_LIMIT.maxCalls) {
-        showMessage(`${AI_DAILY_QUOTA_MSG}。（共用 AI 每個帳號每天 ${AI_SHARED_RATE_LIMIT.maxCalls} 次；想繼續出題可在「AI 設定」貼上自己的免費 Gemini 金鑰，或改用剛好學 Chrome 擴充套件）`, 'warning', 10000);
         renderSharedAiQuotaNotes();
+        showAiQuotaUsedUpNotice(); // 🆕 [V4.7.17] 以前是 10 秒就消失的黃色文字，擴充套件也點不了
         return false;
     }
 
@@ -688,7 +688,9 @@ function reserveSharedAiCall(featureLabel = 'AI 出題') {
 
     const remaining = AI_SHARED_RATE_LIMIT.maxCalls - (usedToday + 1);
     const noticeType = remaining <= 1 ? 'warning' : 'info';
-    showMessage(`共用 AI 每人每天 ${AI_SHARED_RATE_LIMIT.maxCalls} 次（台北時間午夜重置）：${featureLabel}送出後今天還可使用 ${remaining} 次。`, noticeType, 6000);
+    // 🆕 [V4.7.17] 今天最後一次：先預告之後可以改用擴充套件
+    const lastHint = remaining <= 0 ? '這是今天最後一次；之後歡迎改用剛好學 Chrome 擴充套件，用自己的免費額度繼續出題～' : `今天還可使用 ${remaining} 次。`;
+    showMessage(`共用 AI 每人每天 ${AI_SHARED_RATE_LIMIT.maxCalls} 次（台北時間午夜重置）：${featureLabel}送出後${lastHint}`, noticeType, remaining <= 0 ? 9000 : 6000);
     return true;
 }
 
@@ -717,12 +719,50 @@ function sharedAiQuotaNoteHtml(forGuide) {
     }
     const left = Math.max(0, max - readSharedAiUsedToday());
     if (left <= 0) {
-        return `⛔ 今天的 ${max} 次共用額度已用完，明天（台北時間午夜後）再來。想繼續出題：在「AI 設定」貼上自己的免費 Gemini 金鑰，或改用${ext}。`;
+        return `⛔ 今天的 ${max} 次共用額度已用完。歡迎下載${ext}，用自己的個人免費額度繼續生成題目～（或明天台北時間午夜後再來）`;
     }
     const tail = forGuide
         ? `想不受次數限制，可以在下方貼上自己的免費金鑰，或改用${ext}。`
         : '';
     return `🔋 共用 AI 額度：<strong>每個帳號每天 ${max} 次</strong>（台北時間午夜重置），今天還可以用 <strong>${left}</strong> 次。${tail}`;
+}
+
+// 🆕 [V4.7.17] 共用 AI 今天的次數用完：跳出提示卡，邀請老師下載 Chrome 擴充套件，用自己的免費額度繼續出題。
+//     不用共用的訊息框（#message-box）：呼叫端接著顯示錯誤時會把它蓋掉，前一則訊息的計時器也會提早關掉它。
+function showAiQuotaUsedUpNotice() {
+    if (IN_EXTENSION_PANEL) return; // 擴充套件裡用的是老師自己的金鑰，不會用完共用額度
+    const max = AI_SHARED_RATE_LIMIT.maxCalls;
+    let box = document.getElementById('ai-quota-used-up');
+    if (!box) {
+        box = document.createElement('div');
+        box.id = 'ai-quota-used-up';
+        box.className = 'aqu-overlay hidden';
+        box.setAttribute('role', 'dialog');
+        box.setAttribute('aria-modal', 'true');
+        box.setAttribute('aria-labelledby', 'aqu-title');
+        box.innerHTML = `
+            <div class="aqu-card">
+                <button type="button" class="aqu-close" aria-label="關閉">✕</button>
+                <div class="aqu-icon" aria-hidden="true">🧩</div>
+                <h3 id="aqu-title">今天的 ${max} 次共用 AI 額度用完了</h3>
+                <p>歡迎下載<strong>剛好學 Chrome 擴充套件</strong>，用您自己的個人免費 Gemini 額度生成題目，<strong>不受每天 ${max} 次的限制</strong>～</p>
+                <p class="aqu-tip">💡 申請免費金鑰請用<strong>個人 Gmail</strong>，不要用學校信箱（學校帳號沒有免費額度）</p>
+                <div class="aqu-actions">
+                    <a class="aqu-download" href="${SHARED_AI_EXTENSION_URL}" target="_blank" rel="noopener noreferrer">🧩 下載擴充套件</a>
+                    <button type="button" class="aqu-key">🔑 在網站貼上自己的金鑰</button>
+                </div>
+                <p class="aqu-later">或明天（台北時間午夜後）再回來使用共用額度</p>
+            </div>`;
+        const hide = () => box.classList.add('hidden');
+        box.querySelector('.aqu-close').addEventListener('click', hide);
+        box.querySelector('.aqu-download').addEventListener('click', hide);
+        box.querySelector('.aqu-key').addEventListener('click', () => { hide(); showApiKeyGuide(); });
+        box.addEventListener('click', (e) => { if (e.target === box) hide(); });
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hide(); });
+        document.body.appendChild(box);
+    }
+    box.classList.remove('hidden');
+    try { box.querySelector('.aqu-download').focus({ preventScroll: true }); } catch (e) {}
 }
 
 function renderSharedAiQuotaNotes() {
@@ -805,6 +845,7 @@ async function callGeminiContent(payload, options = {}) {
             // 🆕 [V4.5.1] 今天的 3 次已用完（後端在呼叫 Gemini 前就擋下）
             if (err?.code === 'functions/resource-exhausted' && err?.details?.reason === 'daily-limit') {
                 syncSharedAiRemaining(0);
+                showAiQuotaUsedUpNotice(); // 🆕 [V4.7.17]
                 const quotaErr = new Error(AI_DAILY_QUOTA_MSG);
                 quotaErr.code = 'akailao/daily-limit';
                 throw quotaErr;
