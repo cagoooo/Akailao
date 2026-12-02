@@ -1788,12 +1788,9 @@ const HighlighterManager = (function () {
                 // 正常螢光筆標記模式
                 // 🚀 FIXED: 使用更安全的方式處理跨節點選擇
                 // 提取選擇的內容並用 mark 包裝
+                // 🆕 MODIFIED [v4.7.18]: 不同顏色重疊畫會「疊色」（半透明顏色混在一起），學生很喜歡；
+                //   v4.7.15 曾把舊重點拆掉、切開，疊色就不見了，這版恢復。計分仍用 coveredLength()，重疊的字只算一次。
                 const fragment = range.extractContents();
-                // 🆕 [v4.7.15] 選到的範圍裡原本就有重點（例如換顏色重畫）：先拆掉舊的，不要變成「重點包重點」
-                fragment.querySelectorAll('mark.highlight').forEach(old => {
-                    while (old.firstChild) old.parentNode.insertBefore(old.firstChild, old);
-                    old.parentNode.removeChild(old);
-                });
                 const mark = document.createElement('mark');
                 mark.className = `highlight highlight-${colorStateRef.value}`;
                 mark.setAttribute('data-color', colorStateRef.value);
@@ -1804,26 +1801,6 @@ const HighlighterManager = (function () {
                 // 插入標註元素
                 range.insertNode(mark);
 
-                // 🆕 [v4.7.15] 在一段舊重點的中間再畫：把舊重點切成前後兩段，新重點獨立出來
-                let outer = mark.parentElement && mark.parentElement.closest('mark.highlight');
-                while (outer && outer !== mark && textDisplay.contains(outer)) {
-                    const parent = outer.parentNode;
-                    const before = document.createRange();
-                    before.setStart(outer, 0);
-                    before.setEndBefore(mark);
-                    const head = outer.cloneNode(false);
-                    head.appendChild(before.extractContents());
-                    const after = document.createRange();
-                    after.setStartAfter(mark);
-                    after.setEnd(outer, outer.childNodes.length);
-                    const tail = outer.cloneNode(false);
-                    tail.appendChild(after.extractContents());
-                    if (head.textContent) parent.insertBefore(head, outer);
-                    while (outer.firstChild) parent.insertBefore(outer.firstChild, outer);
-                    if (tail.textContent) parent.insertBefore(tail, outer);
-                    parent.removeChild(outer);
-                    outer = mark.parentElement && mark.parentElement.closest('mark.highlight');
-                }
                 // 🆕 [v4.7.15] 選取邊界剛好在舊重點邊緣時，會留下沒有字的空重點，順手清掉（不然會被算成一個標註、一種顏色）
                 textDisplay.querySelectorAll('mark.highlight').forEach(m => {
                     if (!m.textContent) m.parentNode.removeChild(m);
