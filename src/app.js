@@ -7,6 +7,7 @@ import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "firebase/app-ch
 import { initUsageNotify, UsageNotify, noteBrowserStorageLost } from "./usage-notify.js";
 import { createClassroomClaims, maskName, formatInviteCode, normalizeInviteCode } from "./classroom-claims.js";
 import { canCaptureTab, captureTabImage } from "./tab-capture.js";
+import { computeReadingRankings, findMyReadingRank, buildMyBonusModalPayload } from "./reading-rank.mjs"; // 🆕 [V4.7.19] 閱讀測驗個人即時排名與加分查詢
 
 // --- Global Variables ---
 // Max dimension (px) for user uploaded images to prevent excessively large files.
@@ -3426,6 +3427,7 @@ function resetStudentUIState(mode, isResumingFromPause = false) {
                     submitReadingBtn.classList.remove('btn-gray');
                     submitReadingBtn.classList.add('btn-primary');
                     submitReadingBtn.textContent = '送出答案 ✉️';
+                    clearMyReadingRankDisplay(); // 🆕 [V4.7.19] 清除舊的個人排名列
                 }
             })();
             break;
@@ -5609,6 +5611,9 @@ function listenToInteractionMode() {
                     ListenerManager.unregister('readingLeaderboard');
                     console.log('[Student] ✓ Cleared readingLeaderboard listener on mode change to:', currentInteractionMode);
                 }
+                if (modeChanged && currentInteractionMode !== 'reading_comprehension') {
+                    clearMyReadingRankDisplay(); // 🆕 [V4.7.19] 離開閱讀測驗時隱藏個人即時排名
+                }
 
                 showInteractionUI(currentInteractionMode, false); // Not resuming from pause if mode changed
             }
@@ -5948,6 +5953,108 @@ function getReadingScoringAnswerKey(questions) {
  * @param {Array} studentsData - Array of student response data
  * @param {boolean} shouldScrollToTop - Whether to scroll to leaderboard after update (default: false)
  */
+// 🆕 [V4.7.19] 暫存目前登入學生在閱讀測驗中的最新即時排名與加分資料，供隨時查詢
+let _latestMyReadingRankInfo = null;
+
+function clearMyReadingRankDisplay() {
+    _latestMyReadingRankInfo = null;
+    const banner = document.getElementById('reading-my-rank-banner');
+    if (banner) {
+        banner.innerHTML = '';
+        banner.classList.add('hidden');
+    }
+    const pinned = document.getElementById('reading-leaderboard-my-rank');
+    if (pinned) {
+        pinned.innerHTML = '';
+        pinned.classList.add('hidden');
+    }
+    const titleEl = document.getElementById('reading-leaderboard-title');
+    if (titleEl) {
+        titleEl.innerHTML = '<i class="fas fa-trophy mr-1 text-yellow-600"></i>前十名排行榜 🏆';
+    }
+}
+
+function renderMyReadingRankDisplay(myRankInfo) {
+    if (!myRankInfo || !myRankInfo.entry) {
+        clearMyReadingRankDisplay();
+        return;
+    }
+
+    _latestMyReadingRankInfo = myRankInfo;
+    const { entry, rank, totalCount, isOutsideTop10 } = myRankInfo;
+    const medal = rank === 1 ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : (rank <= 10 ? '🏅' : '📍');
+    const outsideClass = isOutsideTop10 ? ' is-outside-top10' : '';
+    const durationText = entry.durationMs ? `⏱️ ${formatDuration(entry.durationMs).shortLabel}` : '';
+    const bonusValue = Number(entry.highlightBonus) || 0;
+    const bonusBtnLabel = bonusValue > 0
+        ? `📝 筆記 +${bonusValue}分（查明細）`
+        : '📝 查詢筆記加分';
+
+    // 1) 更新排行榜收合列標題：即使收合排行榜，也能一眼看到目前即時排名
+    const titleEl = document.getElementById('reading-leaderboard-title');
+    if (titleEl) {
+        titleEl.innerHTML = `<i class="fas fa-trophy mr-1 text-yellow-600"></i>排行榜 <span class="lb-my-rank-pill${outsideClass}">我第 ${rank} 名</span>`;
+    }
+
+    // 2) 更新閱讀測驗頂部的個人即時排名與加分查詢列（不論是否在前 10 名皆即時同步）
+    const banner = document.getElementById('reading-my-rank-banner');
+    if (banner) {
+        banner.innerHTML = `
+            <div class="reading-my-rank-main">
+                <span class="reading-my-rank-pill${outsideClass}">
+                    ${medal} 目前即時排名：第 ${rank} 名
+                    <span class="reading-my-rank-total-count">（共 ${totalCount} 人）</span>
+                </span>
+                <div class="reading-my-rank-scores">
+                    <span>總分 <strong>${Math.round(entry.totalScore)}</strong> 分</span>
+                    <span>（基礎 ${entry.baseScore} ＋ 筆記 +${bonusValue}）</span>
+                    ${durationText ? `<span>${durationText}</span>` : ''}
+                </div>
+            </div>
+            <button type="button" class="reading-my-rank-bonus-btn" onclick="window.showMyReadingBonusDetails()" title="查看你的筆記加分細項與計算說明">
+                ${bonusBtnLabel} <i class="fas fa-info-circle"></i>
+            </button>
+        `;
+        banner.classList.remove('hidden');
+    }
+
+    // 3) 名次掉到前 10 名以外時，在右下角排行榜釘選本人名次與加分查詢卡
+    const pinned = document.getElementById('reading-leaderboard-my-rank');
+    if (pinned) {
+        if (isOutsideTop10) {
+            const compactBonusLabel = bonusValue > 0 ? `📝 +${bonusValue}分` : '📝 +0分 查原因';
+            pinned.innerHTML = `
+                <div class="reading-lb-my-card">
+                    <div class="reading-lb-my-top">
+                        <span class="reading-lb-my-rank-tag">📍 我 · 第 ${rank} 名 / ${totalCount} 人</span>
+                        <span>${Math.round(entry.totalScore)} 分</span>
+                    </div>
+                    <div class="reading-lb-my-bottom">
+                        <span>基礎 ${entry.baseScore}分${durationText ? ` · ${durationText}` : ''}</span>
+                        <button type="button" class="reading-lb-my-bonus-btn" onclick="window.showMyReadingBonusDetails()" title="點擊查看你的筆記加分細項">
+                            ${compactBonusLabel} <i class="fas fa-info-circle"></i>
+                        </button>
+                    </div>
+                </div>
+            `;
+            pinned.classList.remove('hidden');
+        } else {
+            pinned.innerHTML = '';
+            pinned.classList.add('hidden');
+        }
+    }
+}
+
+window.showMyReadingBonusDetails = function () {
+    const payload = buildMyBonusModalPayload(_latestMyReadingRankInfo);
+    if (!payload) {
+        showMessage('尚未查到你的交卷成績，請稍後再試。', 'warning');
+        return;
+    }
+    const feedbackMessage = buildHighlightBonusCardHtml(payload.analysis, payload.opts);
+    showMessage(feedbackMessage, 'card', 0, true, true);
+};
+
 function updateReadingLeaderboardDisplay(studentsData, shouldScrollToTop = false) {
     console.log('[updateReadingLeaderboardDisplay] 🚀 Called with', studentsData.length, 'students, shouldScrollToTop:', shouldScrollToTop);
 
@@ -5963,127 +6070,35 @@ function updateReadingLeaderboardDisplay(studentsData, shouldScrollToTop = false
     // 🚀 CRITICAL: Force clear and rebuild
     leaderboardList.innerHTML = '';
 
-    const questions = readingComprehensionData.questions;
+    const questions = readingComprehensionData && readingComprehensionData.questions;
 
     // 只在有題目時顯示排行榜
     if (!questions || questions.length === 0) {
         console.warn('[updateReadingLeaderboardDisplay] No questions found, hiding leaderboard');
         leaderboardContainer.classList.add('hidden');
+        clearMyReadingRankDisplay();
         return;
     }
 
     console.log('[updateReadingLeaderboardDisplay] ✓ Found', questions.length, 'questions, processing', studentsData.length, 'students');
-    const rankedStudents = [];
 
     // 🆕 FIX [v4.5.6]: 取得可用的正解。老師端題目內含正解；學生端正解已移到 _secureAnswerKey（SEC-1）
     const answerKey = getReadingScoringAnswerKey(questions);
+    const rankedStudents = computeReadingRankings(studentsData, questions, answerKey);
+    const myRankInfo = (currentRole === 'student' && studentName)
+        ? findMyReadingRank(rankedStudents, studentName, 10)
+        : null;
 
-    // 計算每個學生的正確率和總分（基礎分+筆記加分）
-    studentsData.forEach(student => {
-        if (student.answer) {
-            try {
-                const studentAnswers = JSON.parse(student.answer);
-
-                // 🚀 CRITICAL FIX: 優先使用 Firestore 中已更新的分數（由教師端 rescoreAllStudents 計算）
-                // 這確保當教師修改答案後，學生端能看到最新的正確分數
-                // 只有在沒有 Firestore 分數時才進行本地計算（例如學生剛提交答案時）
-                let baseScore, highlightBonus, totalScore, correctCount;
-
-                // 檢查是否有 scoreUpdateToken（表示教師已重新計分）
-                const hasTeacherUpdatedScore = student.scoreUpdateToken && student.baseScore !== undefined;
-
-                if (hasTeacherUpdatedScore) {
-                    // 🚀 使用教師端已計算好的分數（包含送分題邏輯）
-                    baseScore = student.baseScore;
-                    highlightBonus = (student.highlightAnalysis && student.highlightAnalysis.score) || 0;
-                    totalScore = student.totalScore || (baseScore + highlightBonus);
-                    correctCount = Math.round((baseScore / 100) * questions.length); // 反推正確題數
-                    console.log(`[Leaderboard] ✅ Using Firestore scores for ${student.name}:`, { baseScore, highlightBonus, totalScore, correctCount, scoreUpdateToken: student.scoreUpdateToken });
-                } else if (!answerKey && typeof student.baseScore === 'number') {
-                    // 🆕 FIX [v4.5.6]: 這台裝置拿不到正解（學生端正解已被 SEC-1 移除）→ 改用提交時寫入的分數
-                    baseScore = student.baseScore;
-                    highlightBonus = (student.highlightAnalysis && student.highlightAnalysis.score) || 0;
-                    totalScore = typeof student.totalScore === 'number' ? student.totalScore : baseScore + highlightBonus;
-                    correctCount = Math.round((baseScore / 100) * questions.length);
-                } else {
-                    // 本地計算（學生剛提交時，Firestore 尚未被教師更新）
-                    // 🆕 FIX [v4.5.6]: 學生端的 questions[].correctAnswer 會在 1 秒後被刪除（SEC-1），
-                    // 以前直接拿它比對 → 全部算錯、基礎分變 0，排行榜只剩筆記加分。改用 answerKey。
-                    correctCount = 0;
-                    const key = answerKey || [];
-                    studentAnswers.forEach((ans, index) => {
-                        if (index < questions.length && ((key[index] === 0) || (key[index] !== undefined && ans === key[index]))) {
-                            correctCount++;
-                        }
-                    });
-                    baseScore = Math.round((correctCount / questions.length) * 100);
-                    highlightBonus = (student.highlightAnalysis && student.highlightAnalysis.score) || 0;
-                    totalScore = baseScore + highlightBonus;
-                    console.log(`[Leaderboard] Locally calculated scores for ${student.name}:`, { baseScore, highlightBonus, totalScore, correctCount });
-                }
-
-                // 正確題數已在上面計算，直接用於顯示
-                const accuracy = Math.round((correctCount / questions.length) * 100);
-
-                rankedStudents.push({
-                    name: student.name,
-                    correctCount: correctCount,
-                    totalQuestions: questions.length,
-                    accuracy: accuracy,
-                    baseScore: baseScore, // 🚀 NEW: 基礎分數
-                    highlightBonus: highlightBonus, // 🚀 NEW: 筆記加分
-                    totalScore: totalScore, // 🚀 NEW: 總分（基礎+加分）
-                    highlightAnalysis: student.highlightAnalysis || null, // 🚀 NEW: 完整的筆記分析數據
-                    timestamp: student.timestamp,
-                    durationMs: student.durationMs || null
-                });
-            } catch (e) {
-                // 答案格式錯誤，不加入排名
-                console.warn('[Leaderboard] Invalid answer format for student:', student.name);
-            }
-        }
-    });
-
-    // 🚀 UPDATED: 排序邏輯 - 總分降序（基礎分+筆記加分） → 作答時長升序 → 提交時間升序 → 姓名升序
-    rankedStudents.sort((a, b) => {
-        // 1. 主要排序：總分高的在前（包含筆記加分）
-        if (b.totalScore !== a.totalScore) {
-            return b.totalScore - a.totalScore;
-        }
-        // 2. 次要排序：作答時長短的在前（同分時更快完成排名更高）
-        if (a.durationMs && b.durationMs) {
-            return a.durationMs - b.durationMs;
-        }
-        // 如果只有一方有作答時長，有作答時長的排在前面
-        if (a.durationMs && !b.durationMs) return -1;
-        if (!a.durationMs && b.durationMs) return 1;
-        // 3. 第三排序：提交時間早的在前（作為後備）
-        if (a.timestamp && b.timestamp) {
-            const timeA = a.timestamp.toMillis ? a.timestamp.toMillis() : new Date(a.timestamp).getTime();
-            const timeB = b.timestamp.toMillis ? b.timestamp.toMillis() : new Date(b.timestamp).getTime();
-            if (timeA !== timeB) {
-                return timeA - timeB;
-            }
-        }
-        // 4. 最後排序：姓名字母順序
-        return a.name.localeCompare(b.name);
-    });
-
-    // 🚀 OPTIMIZED: 計算排名 - 每個學生都有唯一排名（基於完整排序，包括作答時長）
-    // 不再只比較正確題數，而是為排序列表中的每個位置指派唯一排名
-    rankedStudents.forEach((student, index) => {
-        student.rank = index + 1;
-    });
-
-    // 只顯示前十名
+    // 只顯示前十名卡片；學生本人若已交卷則另透過個人即時排名列與釘選區顯示
     const top10 = rankedStudents.slice(0, 10);
 
     if (top10.length > 0) {
         leaderboardContainer.classList.remove('hidden');
         leaderboardList.innerHTML = '';
 
-        top10.forEach((student, index) => {
-            const rank = student.rank; // 🚀 UPDATED: 使用計算好的排名（支援並列）
+        top10.forEach((student) => {
+            const rank = student.rank;
+            const isMe = currentRole === 'student' && Boolean(studentName) && student.name === studentName;
             let badgeClass = 'bg-gray-100 text-gray-700 border-gray-300';
             let icon = '';
             let rankText = `第${rank}名`;
@@ -6125,10 +6140,19 @@ function updateReadingLeaderboardDisplay(studentsData, shouldScrollToTop = false
                 timeDisplay = `<div class="text-xs text-gray-500 mt-1">🕒 ${relativeTime}</div>`;
             }
 
-            // 🚀 NEW: 加分顯示（如果有筆記加分）
+            // 🚀 NEW: 加分顯示（本人可直接開完整個人分析卡；其他同學有加分或有畫重點時可點開細項）
             let bonusDisplay = '';
-            if (student.highlightBonus > 0) {
-                // 將筆記分析資料轉換為安全字串以便傳入 onclick
+            if (isMe) {
+                const isZero = student.highlightBonus <= 0;
+                const bonusStyle = isZero
+                    ? 'text-xs font-semibold text-gray-500 hover:text-purple-700'
+                    : 'text-xs sm:text-sm font-bold text-purple-600 hover:text-purple-800';
+                bonusDisplay = `
+                    <div class="mt-1 ${bonusStyle} cursor-pointer hover:underline transition-colors inline-block px-2 py-0.5 rounded-full hover:bg-purple-50" onclick="window.showMyReadingBonusDetails()" title="點擊查看你的筆記加分細項">
+                        📝 +${student.highlightBonus}分 <i class="fas fa-info-circle ml-0.5 text-[10px]"></i>
+                    </div>
+                `;
+            } else if (student.highlightBonus > 0) {
                 const analysisJson = student.highlightAnalysis ? JSON.stringify(student.highlightAnalysis).replace(/'/g, "&#39;").replace(/"/g, "&quot;") : "null";
                 const studentNameEscaped = student.name.replace(/'/g, "&#39;").replace(/"/g, "&quot;");
                 bonusDisplay = `
@@ -6148,10 +6172,10 @@ function updateReadingLeaderboardDisplay(studentsData, shouldScrollToTop = false
             }
 
             const card = document.createElement('div');
-            card.className = `${badgeClass} border-2 rounded-lg p-2 sm:p-3 text-center transition-all hover:scale-105 hover:shadow-md`;
+            card.className = `${badgeClass} border-2 rounded-lg p-2 sm:p-3 text-center transition-all hover:scale-105 hover:shadow-md${isMe ? ' reading-lb-me' : ''}`;
             card.innerHTML = `
                 <div class="text-2xl sm:text-3xl mb-1">${icon}</div>
-                <div class="font-bold text-xs sm:text-sm truncate mb-1">${student.name}</div>
+                <div class="font-bold text-xs sm:text-sm truncate mb-1">${escapeHtmlText(student.name)}${isMe ? '<span class="reading-lb-me-tag">我</span>' : ''}</div>
                 ${rankText ? `<div class="text-xs font-semibold mb-1">${rankText}</div>` : ''}
                 <div class="text-base sm:text-lg font-bold text-gray-800 mb-1">${Math.round(student.totalScore)}分</div>
                 <div class="text-xs text-gray-600">基礎: ${student.baseScore}分</div>
@@ -6161,6 +6185,7 @@ function updateReadingLeaderboardDisplay(studentsData, shouldScrollToTop = false
             leaderboardList.appendChild(card);
         });
 
+        renderMyReadingRankDisplay(myRankInfo);
         console.log('[updateReadingLeaderboardDisplay] ✅ Rendered', rankedStudents.length, 'students in leaderboard');
         leaderboardContainer.classList.remove('hidden');
 
@@ -6169,6 +6194,7 @@ function updateReadingLeaderboardDisplay(studentsData, shouldScrollToTop = false
         // 🚀 FIX: 清空排行榜並隱藏容器，防止顯示舊數據
         leaderboardList.innerHTML = '';
         leaderboardContainer.classList.add('hidden');
+        clearMyReadingRankDisplay();
     }
 }
 
@@ -19508,6 +19534,7 @@ async function displayReadingComprehensionForStudent(readingData) {
     if (isNewSession) {
         console.log('[displayReadingComprehensionForStudent] New session detected, clearing previous answers');
         currentReadingAnswers = [];
+        clearMyReadingRankDisplay(); // 🆕 [V4.7.19] 新測驗開始時清除上一場的個人排名列
 
         // 🚀 NEW: Initialize Zoom Control
         initReadingZoom();

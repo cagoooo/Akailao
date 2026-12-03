@@ -2182,9 +2182,13 @@ body {
 }
 
 /* 收合後只剩下方這一條，四角都圓 */
-#reading-leaderboard-body.collapsed + #reading-leaderboard-header {
+#reading-leaderboard-body.collapsed ~ #reading-leaderboard-header {
     border-top: 0;
     border-radius: 10px;
+}
+
+#reading-leaderboard-body.collapsed + #reading-leaderboard-my-rank {
+    display: none !important;
 }
 
 #reading-leaderboard-body.collapsed {
@@ -2202,6 +2206,196 @@ body {
 
 #reading-leaderboard-list>div {
     font-size: 11px;
+}
+
+/* 🆕 [V4.7.19] 學生本人即時排名與加分查詢（頂部狀態列＋排行榜釘選本人名次） */
+#reading-my-rank-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+    max-width: 100%;
+    margin: 0 auto 14px;
+    padding: 10px 14px;
+    border-radius: 14px;
+    background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 55%, #fff7ed 100%);
+    border: 2px solid #f59e0b;
+    box-shadow: 0 4px 14px rgba(245, 158, 11, 0.16);
+    color: #451a03;
+}
+
+.reading-my-rank-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    min-width: 0;
+}
+
+.reading-my-rank-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: #b45309;
+    color: #fff;
+    font-weight: 800;
+    font-size: 0.95rem;
+    white-space: nowrap;
+}
+
+.reading-my-rank-pill.is-outside-top10 {
+    background: #4f46e5;
+}
+
+.reading-my-rank-total-count {
+    font-size: 0.8rem;
+    font-weight: 600;
+    opacity: 0.92;
+}
+
+.reading-my-rank-scores {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    font-size: 0.9rem;
+    color: #78350f;
+}
+
+.reading-my-rank-scores strong {
+    font-size: 1.02rem;
+    font-weight: 900;
+    color: #1f2937;
+}
+
+.reading-my-rank-bonus-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 14px;
+    border-radius: 999px;
+    border: 2px solid #7c3aed;
+    background: #fff;
+    color: #6d28d9;
+    font-weight: 800;
+    font-size: 0.88rem;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+    white-space: nowrap;
+}
+
+.reading-my-rank-bonus-btn:hover,
+.reading-my-rank-bonus-btn:focus-visible {
+    background: #7c3aed;
+    color: #fff;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 10px rgba(124, 58, 237, 0.25);
+    outline: none;
+}
+
+#reading-leaderboard-my-rank {
+    padding: 8px 10px;
+    background: linear-gradient(135deg, #eef2ff 0%, #f5f3ff 100%);
+    border-top: 2px dashed #818cf8;
+    flex-shrink: 0;
+}
+
+.reading-lb-my-card {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.reading-lb-my-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 800;
+    color: #312e81;
+}
+
+.reading-lb-my-rank-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #4f46e5;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 800;
+    white-space: nowrap;
+}
+
+.reading-lb-my-bottom {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 6px;
+    font-size: 11px;
+    color: #4338ca;
+}
+
+.reading-lb-my-bonus-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1.5px solid #7c3aed;
+    background: #fff;
+    color: #6d28d9;
+    font-size: 11px;
+    font-weight: 800;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease;
+    white-space: nowrap;
+}
+
+.reading-lb-my-bonus-btn:hover,
+.reading-lb-my-bonus-btn:focus-visible {
+    background: #7c3aed;
+    color: #fff;
+    outline: none;
+}
+
+.reading-lb-me {
+    position: relative;
+    box-shadow: 0 0 0 2px #4f46e5, 0 4px 10px rgba(79, 70, 229, 0.18);
+}
+
+.reading-lb-me-tag {
+    display: inline-block;
+    margin-left: 4px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: #4f46e5;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 800;
+    vertical-align: middle;
+}
+
+.lb-my-rank-pill {
+    display: inline-block;
+    margin-left: 4px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: #b45309;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 800;
+    vertical-align: middle;
+}
+
+.lb-my-rank-pill.is-outside-top10 {
+    background: #4f46e5;
 }
 
 /* 🆕 [V4.6.5] 交卷後標出答對／答錯（不顯示正確答案） */
