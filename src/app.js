@@ -3392,6 +3392,16 @@ function resetStudentUIState(mode, isResumingFromPause = false) {
             })();
             break;
         case 'reading_comprehension':
+            // 🆕 NEW [v4.7.20]: 考卷式姓名欄，右上角顯示學生自己輸入的名字
+            (() => {
+                const tag = document.getElementById('reading-student-name-tag');
+                const txt = document.getElementById('reading-student-name-text');
+                if (!tag || !txt) return;
+                const showName = currentRole === 'student' && studentName;
+                txt.textContent = showName ? studentName : '';
+                tag.title = showName ? `作答學生：${studentName}` : '';
+                tag.classList.toggle('hidden', !showName);
+            })();
             // 🚀 FIX: 檢查學生是否已提交，永久鎖定已提交的答案
             (async () => {
                 const submitReadingBtn = document.getElementById('submit-reading-btn');

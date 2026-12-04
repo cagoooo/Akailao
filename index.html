@@ -1196,7 +1196,14 @@
                 </div>
 
                 <div id="reading-content-wrapper">
-                    <h3 class="text-2xl font-bold text-center mb-4">閱讀測驗</h3>
+                    <!-- 🆕 [V4.7.20] 考卷式標題列：右上角顯示學生自己輸入的姓名，像考卷的「姓名」欄 -->
+                    <div id="reading-title-row">
+                        <h3 class="text-2xl font-bold text-center mb-4">閱讀測驗</h3>
+                        <div id="reading-student-name-tag" class="hidden" aria-label="作答學生姓名">
+                            <span class="rsnt-label">姓名</span>
+                            <span id="reading-student-name-text" class="rsnt-name"></span>
+                        </div>
+                    </div>
 
                     <!-- 🆕 [V4.7.19] 學生本人即時排名與加分查詢條（交卷後顯示，名次掉出前 10 名也能即時查看名次與加分細項） -->
                     <div id="reading-my-rank-banner" class="hidden" role="status" aria-live="polite"></div>

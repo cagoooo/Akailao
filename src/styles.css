@@ -5306,3 +5306,35 @@ body {
   .aqu-actions { flex-direction: column; }
   .aqu-download, .aqu-key { width: 100%; }
 }
+
+/* 🆕 [V4.7.20] 閱讀測驗考卷式姓名欄（學生端右上角） */
+#reading-title-row { position: relative; }
+#reading-student-name-tag {
+  position: absolute; top: 0; right: 0;
+  display: inline-flex; align-items: center; gap: 8px;
+  max-width: 40%;
+  padding: 6px 14px;
+  background: #fffdf5;
+  border: 2px solid #1e3a8a;
+  border-radius: 8px;
+  box-shadow: 2px 2px 0 rgba(30, 58, 138, .18);
+  font-weight: 700;
+  line-height: 1.2;
+}
+#reading-student-name-tag .rsnt-label {
+  flex: none; font-size: 13px; color: #1e3a8a;
+  padding-right: 8px; border-right: 1.5px solid #93c5fd;
+}
+#reading-student-name-tag .rsnt-name {
+  font-size: 18px; color: #111827;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border-bottom: 1.5px dashed #9ca3af; padding: 0 2px 1px;
+}
+@media (max-width: 640px) {
+  /* 手機：姓名欄改到標題下方置中，不擠壓標題 */
+  #reading-student-name-tag {
+    position: static; display: flex; width: fit-content; max-width: 100%;
+    margin: -8px auto 14px;
+  }
+  #reading-student-name-tag .rsnt-name { font-size: 16px; }
+}
