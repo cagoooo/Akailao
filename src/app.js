@@ -1,3 +1,4 @@
+import { createSharedSignIn, retryAuthNetwork } from './auth-retry.mjs';
 // Import Firebase SDK functions.
 import { initializeApp, getApps } from "firebase/app";
 import { getAuth, signInAnonymously, signInWithCustomToken, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, signOut, updateCurrentUser } from "firebase/auth";
@@ -76,19 +77,15 @@ async function migrateLegacySharedAuth() {
 // 🆕 [V4.7.5] 確保已登入（沒有就匿名登入）。啟動流程與「學生按加入」共用同一個進行中的登入，
 //     避免同時建立兩個匿名身分。起因：掃 QR code（?classroom=）進來的學生代碼已自動填好、姓名也記得，
 //     登入還沒完成（Safari 約 4～5 秒）就按「加入」，讀教室時沒有身分 → Missing or insufficient permissions。
-let _signInInFlight = null;
+const signInStudentOrRestored = createSharedSignIn(async () => {
+    await migrateLegacySharedAuth();
+    await auth.authStateReady();
+    if (auth.currentUser) return auth.currentUser;
+    const cred = await signInAnonymously(auth);
+    return cred.user;
+});
 function ensureSignedIn() {
-    if (auth.currentUser) return Promise.resolve(auth.currentUser);
-    if (!_signInInFlight) {
-        _signInInFlight = (async () => {
-            await migrateLegacySharedAuth();
-            await auth.authStateReady();
-            if (auth.currentUser) return auth.currentUser;
-            const cred = await signInAnonymously(auth);
-            return cred.user;
-        })().finally(() => { _signInInFlight = null; });
-    }
-    return _signInInFlight;
+    return auth.currentUser ? Promise.resolve(auth.currentUser) : signInStudentOrRestored();
 }
 // 🆕 [V4.5.9] PERF-4 離線快取改成「多分頁共用」：舊的 enableIndexedDbPersistence 只允許一個分頁持有快取，
 //     學生在 iPad 開了第二個分頁、或切到別的 App 再回來時，會出現
@@ -12388,7 +12385,11 @@ function setupEventListeners() {
             }
         } catch (error) {
             console.error("檢查教室代碼失敗:", error);
-            showMessage("進入教室失敗，請檢查網路連線或教室代碼。", "error");
+            if (error?.code === 'auth/network-request-failed') {
+                showMessage('暫時無法連線驗證身分。請確認網路已恢復後再按「加入教室」，不用重填代碼或姓名。', 'error', 8000);
+            } else {
+                showMessage("進入教室失敗，請檢查網路連線或教室代碼。", "error");
+            }
             hideStudentJoinProgress();
             submitBtn.disabled = false;
             submitBtn.classList.remove('opacity-50', 'cursor-not-allowed');
@@ -16598,47 +16599,22 @@ async function initialize() {
     // 遙測：啟動首頁遙測
     UsageNotify.sessionStart(currentRole, classroomCode);
 
-    // 🆕 MODIFIED [V4.3.3]: 登入遇到網路型失敗先自動重試（離線就等連線恢復），仍失敗才顯示錯誤並回報。
-    //   起因：頁面重新整理時，進行中的匿名登入被瀏覽器取消 → auth/network-request-failed 誤報到 Chat；
-    //   學校 Wi-Fi 短暫斷線也會讓整頁變成「驗證失敗」。重新整理中斷的請求不會走到重試完成，因此不再誤報。
-    // 🆕 [V4.6.1] 先等登入狀態從瀏覽器還原；已登入（尤其是老師的 Google 帳號）就不要再匿名登入。
-    //   以前重新整理時 signInAnonymously 會把老師換成新的匿名身分，靠舊的寬鬆規則才能繼續操作；
-    //   V4.6.0 起教室只給主人／協同老師操作，匿名身分會被擋。
-    const signInOnce = async () => {
-        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-            await migrateLegacySharedAuth(); // 🆕 [V4.7.4] 先搬家，舊的老師身分才不會被匿名登入蓋掉
-            await auth.authStateReady();
-            if (auth.currentUser) return auth.currentUser;
-            return signInWithCustomToken(auth, __initial_auth_token);
-        }
-        return ensureSignedIn(); // 🆕 [V4.7.5] 與學生按「加入」共用同一個登入流程
-    };
-    const AUTH_RETRY_DELAYS_MS = [1500, 4000];
-    let authAttempts = 0;
+    // 「加入教室」與啟動共用完整的匿名登入重試；登入還原後保留已有的身分。
     try {
-        for (;;) {
-            authAttempts += 1;
-            try {
-                await signInOnce();
-                console.log(authAttempts > 1 ? `Signed in after ${authAttempts} attempts.` : 'Signed in.');
-                break;
-            } catch (err) {
-                const retryable = err?.code === 'auth/network-request-failed';
-                if (!retryable || authAttempts > AUTH_RETRY_DELAYS_MS.length) throw err;
-                console.warn(`[Auth] 第 ${authAttempts} 次登入遇到網路錯誤，稍後重試`, err.code);
-                await new Promise(resolve => {
-                    if (navigator.onLine) {
-                        setTimeout(resolve, AUTH_RETRY_DELAYS_MS[authAttempts - 1]);
-                        return;
-                    }
-                    const timer = setTimeout(resolve, 15000);
-                    window.addEventListener('online', () => { clearTimeout(timer); resolve(); }, { once: true });
-                });
-            }
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+            await retryAuthNetwork(async () => {
+                await migrateLegacySharedAuth();
+                await auth.authStateReady();
+                if (!auth.currentUser) await signInWithCustomToken(auth, __initial_auth_token);
+            });
+        } else {
+            await ensureSignedIn();
         }
+        console.log('Signed in.');
     } catch (error) {
         console.error("Firebase Authentication failed:", error);
-        document.body.innerHTML = `<div class="text-center p-8 text-red-600"><h1 class="text-2xl font-bold">驗證失敗</h1><p>無法連接至互動服務，請檢查網路連線後重新整理。</p><p class="text-sm mt-2">${error.message}</p><button onclick="location.reload()" class="mt-4 px-4 py-2 rounded-lg bg-red-600 text-white font-bold">重新整理</button></div>`;
+        const studentCanRetry = currentRole === 'student' && error?.code === 'auth/network-request-failed';
+        if (!studentCanRetry) document.body.innerHTML = `<div class="text-center p-8 text-red-600"><h1 class="text-2xl font-bold">驗證失敗</h1><p>無法連接至互動服務，請檢查網路連線後重新整理。</p><p class="text-sm mt-2">${error.message}</p><button onclick="location.reload()" class="mt-4 px-4 py-2 rounded-lg bg-red-600 text-white font-bold">重新整理</button></div>`;
         // 🆕 [V4.7.7] 不是一般瀏覽器造成的登入失敗不推 Chat（老師也無從處理）：
         //   ① 爬蟲／自動化工具（Googlebot、Lighthouse、無頭瀏覽器）
         //   ② requests-from-referer-<empty>：連線同時沒有 Origin 與 Referer，一般 Chrome 一定會帶 Origin，
@@ -16655,7 +16631,7 @@ async function initialize() {
                 : '瀏覽器沒有送出網站來源資訊（可能是隱私外掛或網路過濾造成），請改用一般 Chrome 視窗，或暫停該外掛後重新整理。';
         }
         if (!_isBot && !_noOrigin && !_notOfficialPage) {
-            UsageNotify.error(`${error.message}（已嘗試 ${authAttempts} 次，裝置${navigator.onLine ? '連線中' : '離線'}）`, 'firebase-auth-failed', classroomCode);
+            UsageNotify.error(`${error.message}（裝置${navigator.onLine ? '連線中' : '離線'}）`, 'firebase-auth-failed', classroomCode);
         } else {
             console.warn('[Auth] 非一般瀏覽器環境的登入失敗，不回報：', error?.code || error?.message);
         }
