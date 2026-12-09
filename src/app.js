@@ -21195,6 +21195,22 @@ function buildCurriculumHint(grade, subject) {
     return lines.join('\n');
 }
 
+// 🆕 [V4.8.2] 出題時自動把畫面帶到「生成進度」／完成後帶到題目，老師才看得出 AI 正在工作
+function scrollReadingModalTo(elementId, block) {
+    setTimeout(() => {
+        const el = document.getElementById(elementId);
+        if (el && el.offsetParent !== null) el.scrollIntoView({ behavior: 'smooth', block });
+    }, 150);
+}
+
+function scrollToReadingResult() {
+    // 預覽卡片稍後才畫出來，等一下再決定捲到哪裡
+    setTimeout(() => {
+        const preview = document.getElementById('reading-questions-preview');
+        scrollReadingModalTo(preview && !preview.classList.contains('hidden') ? 'reading-questions-preview' : 'reading-questions-textarea', 'start');
+    }, 400);
+}
+
 // 🆕 MODIFIED [V4.3.0]: 支援 Chrome 擴充套件帶入「分頁文本」出題
 //   opts.sourceText：外部帶入的文本；opts.sourceMode：'original'（原文直接出題）| 'rewrite'（AI 改寫成適齡短文再出題）
 //   按鈕 click 會傳入 Event，所以只接受一般物件參數
@@ -21284,6 +21300,7 @@ async function generatePIRLSQuestions(opts) {
     aiSpinner.classList.add('hidden'); // 保留但隱藏舊 spinner
     if (progressWrap) progressWrap.classList.add('visible');
     setAiStep(0); // 步驟0：準備中
+    scrollReadingModalTo('ai-gen-progress-wrap', 'center'); // 🆕 [V4.8.2]
 
     try {
         // 🆕 NEW: 三種 prompt 模式（純文字主題 / 圖片辨識 / 既有文本 - 目前 existingText 永為空）
@@ -21559,6 +21576,7 @@ ${parsedQs.map(q => q.question).join('\n')}`;
                 ? (hasImages ? `✅ AI 已成功生成 10 題完整測驗！` : `AI 閱讀測驗已生成 10 題！`)
                 : `⚠️ 已生成 ${finalCount}/${TARGET_COUNT} 題（${finalCount < TARGET_COUNT ? '少於目標，建議手動補充' : '正常'}）`;
             showMessage(successMsg, finalCount === TARGET_COUNT ? 'success' : 'warning');
+            scrollToReadingResult(); // 🆕 [V4.8.2]
 
             // 🆕 v3.8.11: AI 生成完畢自動觸發預覽
             renderReadingQuestionsPreview();
@@ -21667,15 +21685,6 @@ const ExtensionBridge = (() => {
         return n;
     }
 
-    function scrollToQuestions() {
-        setTimeout(() => {
-            const target = document.getElementById('reading-questions-preview')?.classList.contains('hidden')
-                ? document.getElementById('reading-questions-textarea')
-                : document.getElementById('reading-questions-preview');
-            target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }, 400);
-    }
-
     async function runReadingText(p) {
         const mode = p.mode === 'rewrite' ? 'rewrite' : 'original';
         let text = normalizeText(p.text);
@@ -21701,7 +21710,6 @@ const ExtensionBridge = (() => {
         }
         await generatePIRLSQuestions({ sourceText: text, sourceMode: mode, sourceTitle: String(p.title || '').slice(0, 120) });
         assertQuestionsGenerated();
-        scrollToQuestions();
     }
 
     function addImageFromDataUrl(dataUrl, name) {
@@ -21739,7 +21747,6 @@ const ExtensionBridge = (() => {
         if (p.autoGenerate === false) return;
         await generatePIRLSQuestions();
         assertQuestionsGenerated();
-        scrollToQuestions();
     }
 
     async function runDispatchUrl(p) {
