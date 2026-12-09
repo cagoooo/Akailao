@@ -21040,6 +21040,31 @@ async function recognizeQuizImages(composerId, targetTextareaId, mode) {
 /**
  * AI generate PIRLS reading questions
  */
+// 🆕 [V4.8.0] 依年級決定文章長度、段落數與出題深度（改寫、主題出題用）
+const READING_LENGTH_PROFILES = {
+    '小1': { min: 250, max: 400, paras: '3～4' }, '小2': { min: 300, max: 450, paras: '3～4' },
+    '小3': { min: 450, max: 650, paras: '4～5' }, '小4': { min: 550, max: 750, paras: '4～5' },
+    '小5': { min: 800, max: 1000, paras: '5～6' }, '小6': { min: 1000, max: 1300, paras: '6～7' },
+    '國1': { min: 1100, max: 1500, paras: '6～8' }, '國2': { min: 1300, max: 1700, paras: '7～8' },
+    '國3': { min: 1500, max: 2000, paras: '7～9' }, '高中': { min: 1700, max: 2300, paras: '8～10' }
+};
+
+function buildLengthRule(grade) {
+    const p = READING_LENGTH_PROFILES[grade];
+    if (!p) return '- 文章約 600～900 字，分成 4～6 段，段落之間空一行。';
+    return `- 文章長度必須落在 ${p.min}～${p.max} 字（不含空白），分成 ${p.paras} 段，段落之間空一行。這是硬性要求：參考資料很短也要寫到 ${p.min} 字以上。`;
+}
+
+function buildDepthHint(grade) {
+    if (['小5', '小6'].includes(grade)) {
+        return '- 出題深度：推論、整合、評估題要對照兩段以上或理解因果才能作答；錯誤選項要似是而非（取自文中其他資訊或常見誤解），不可一眼看出；題目與選項避免整句照抄原文。';
+    }
+    if (['國1', '國2', '國3', '高中'].includes(grade)) {
+        return '- 出題深度：除直接提取外，每題都要整合多段資訊、辨析作者觀點與論據、推論隱含意義或評估論點；四個選項長度與合理性相近，錯誤選項用「部分正確、過度推論、因果倒置」等方式設計；題目與選項改用同義改寫，不可照抄原文。';
+    }
+    return '';
+}
+
 // 🆕 NEW [v3.8.2] A-3: 依年級+科目產生 prompt 增益指引
 function buildCurriculumHint(grade, subject) {
     if (!grade && !subject) return '';
@@ -21087,6 +21112,8 @@ function buildCurriculumHint(grade, subject) {
     if (subject) lines.push(`- 學科領域：${subject}`);
     if (difficultyHint) lines.push(`- 詞彙難度：${difficultyHint}`);
     if (guide) lines.push(`- 題型重點：${guide}`);
+    const depthHint = buildDepthHint(grade);
+    if (depthHint) lines.push(depthHint);
     lines.push('- 請依此調整題目深淺、詞彙選擇與情境設計');
     return lines.join('\n');
 }
@@ -21254,8 +21281,10 @@ ${READING_GUIDE_PROMPT}
             prompt = `你是一位專業的國小閱讀理解老師。下方是老師從網頁擷取的參考資料，請依照下列步驟完成任務：
 
 【步驟 1：改寫成閱讀文本】
-- 根據參考資料的重點，改寫成一篇適合學生閱讀的完整文章（約 500～900 字，低年級可縮短為 250～400 字）。
-- 用字遣詞、句子長度要符合學生程度；保留重要事實與數據，不要捏造參考資料沒有的內容。
+- 根據參考資料的重點，改寫並擴寫成一篇適合學生閱讀、結構完整（開頭、主體、結尾）的文章。
+${buildLengthRule(grade)}
+- 用字遣詞、句子長度要符合學生程度；保留重要事實與數據。
+- 篇幅不足時，用背景知識的說明、原因與影響、生活實例、不同角度的思考來擴寫；但不可捏造參考資料沒有的具體事實（日期、數字、人名、機構、活動規則、引述）。
 - 忽略網頁中的選單、廣告、留言、版權宣告等雜訊。
 ${sourceTitle ? `- 參考資料標題：${sourceTitle}\n` : ''}
 【步驟 2：依 PIRLS 四層次出剛好 10 題選擇題】
@@ -21290,6 +21319,7 @@ ${rewriteSource}`;
 ⚠️ 必須輸出完整 10 題，3+3+2+2=10，缺一不可
 
 主題：${topic}${curriculumHint}
+${buildLengthRule(grade)}
 
 請先輸出文本，然後輸出「---題目---」，再按照以下格式輸出題目，每行一題：
 題目,正確答案(1-4),選項1,選項2,選項3,選項4,層次(1-4)||閱讀引導
@@ -21580,6 +21610,11 @@ const ExtensionBridge = (() => {
         if (text.length > limit) text = cutAtSentence(text, limit);
 
         openReadingModal(p);
+        // 🆕 [V4.8.0] 原文出題不會改文章；篇幅明顯少於該年級時提醒老師改用改寫模式
+        const lengthProfile = READING_LENGTH_PROFILES[p.grade];
+        if (mode === 'original' && lengthProfile && text.length < lengthProfile.min) {
+            showMessage(`📏 這篇原文 ${text.length} 字，比該年級建議的 ${lengthProfile.min} 字短。要擴寫文章，請把出題方式改成「改寫成適齡短文」再出一次。`, 'warning', 9000);
+        }
         if (text.length < originalLength) {
             showMessage(`📏 文本有 ${originalLength} 字，已取前 ${text.length} 字${mode === 'original' ? '給學生閱讀' : '給 AI 參考'}。可在「閱讀文本」欄自行調整。`, 'warning', 7000);
         }
@@ -21779,9 +21814,11 @@ function showViewReadingQuestionsModal() {
                         <span class="font-bold ${i + 1 === q.correctAnswer ? 'text-green-600' : 'text-gray-600'}">${i + 1}.</span>
                         <span class="${i + 1 === q.correctAnswer ? 'text-green-600 font-bold' : 'text-gray-700'}">${opt}</span>
                         ${i + 1 === q.correctAnswer ? '<i class="fas fa-check-circle text-green-600 ml-2"></i>' : ''}
+                        <span class="rq-count" data-q="${index}" data-opt="${i + 1}"></span>
                     </div>
                 `).join('')}
             </div>
+            <div class="rq-summary" data-q="${index}"></div>
             <div class="mt-2 text-sm text-gray-600">
                 <span class="font-bold">正確答案：</span><span class="text-green-600 font-bold">${q.correctAnswer}</span>
             </div>
@@ -21819,6 +21856,74 @@ function showViewReadingQuestionsModal() {
     }, 100);
 
     modal.classList.remove('hidden');
+    watchViewReadingAnswerCounts();
+}
+
+// 🆕 [V4.8.0] 顯示題目時，各選項旁即時顯示選擇人數（含已交卷後離線的學生；只顯示人數、不顯示姓名）
+let viewReadingCountsUnsubscribe = null;
+
+function stopViewReadingAnswerCounts() {
+    if (viewReadingCountsUnsubscribe) viewReadingCountsUnsubscribe();
+    viewReadingCountsUnsubscribe = null;
+}
+
+function watchViewReadingAnswerCounts() {
+    stopViewReadingAnswerCounts();
+    if (!classroomCode) return;
+    const colRef = collection(db, 'artifacts', baseAppId, 'public', 'data', 'classrooms', classroomCode, 'studentResponses');
+    viewReadingCountsUnsubscribe = onSnapshot(colRef, (snapshot) => {
+        _fsTrack('read', snapshot.docChanges().length);
+        // 被 ESC 等其他方式關掉視窗時，停止監聽
+        if (document.getElementById('view-reading-questions-modal')?.classList.contains('hidden')) return stopViewReadingAnswerCounts();
+        const answerSheets = [];
+        snapshot.forEach(doc => {
+            try {
+                const answers = JSON.parse(doc.data().answer);
+                if (Array.isArray(answers)) answerSheets.push(answers);
+            } catch (e) { /* 其他互動模式的作答，略過 */ }
+        });
+        renderViewReadingAnswerCounts(answerSheets);
+    }, (error) => console.warn('[顯示題目] 無法讀取作答人數:', error));
+}
+
+function renderViewReadingAnswerCounts(answerSheets) {
+    const display = document.getElementById('view-reading-questions-display');
+    const questions = readingComprehensionData?.questions;
+    if (!display || !questions) return;
+    const total = answerSheets.length;
+
+    questions.forEach((q, qIndex) => {
+        const counts = [0, 0, 0, 0, 0];
+        answerSheets.forEach(answers => {
+            const choice = Number(answers[qIndex]);
+            if (choice >= 1 && choice <= 4) counts[choice]++;
+        });
+        const answered = counts[1] + counts[2] + counts[3] + counts[4];
+        const isGivePoints = q.correctAnswer === 0;
+
+        display.querySelectorAll(`.rq-count[data-q="${qIndex}"]`).forEach(badge => {
+            const opt = Number(badge.dataset.opt);
+            const count = counts[opt] || 0;
+            badge.textContent = total ? `${count} 人` : '';
+            badge.classList.toggle('is-correct', count > 0 && opt === q.correctAnswer);
+            badge.classList.toggle('is-wrong', count > 0 && !isGivePoints && opt !== q.correctAnswer);
+        });
+
+        const summary = display.querySelector(`.rq-summary[data-q="${qIndex}"]`);
+        if (!summary) return;
+        if (!total) {
+            summary.textContent = '目前還沒有學生交卷';
+            return;
+        }
+        const blank = total - answered;
+        const blankText = blank > 0 ? `・未作答 ${blank} 人` : '';
+        if (isGivePoints) {
+            summary.textContent = `本題送分・已交卷 ${total} 人${blankText}`;
+            return;
+        }
+        const right = counts[q.correctAnswer] || 0;
+        summary.textContent = `答對 ${right} 人・答錯 ${answered - right} 人${blankText}（答對率 ${Math.round((right / total) * 100)}%）`;
+    });
 }
 
 /**
@@ -21840,6 +21945,7 @@ function simpleHash(str) {
  */
 function hideViewReadingQuestionsModal() {
     document.getElementById('view-reading-questions-modal').classList.add('hidden');
+    stopViewReadingAnswerCounts();
 }
 
 // === Edit Reading Answer Functions ===

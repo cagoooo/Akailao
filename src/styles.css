@@ -5338,3 +5338,10 @@ body {
   }
   #reading-student-name-tag .rsnt-name { font-size: 16px; }
 }
+
+/* 🆕 [V4.8.0] 顯示題目：各選項選擇人數 */
+.rq-count { margin-left: auto; flex-shrink: 0; min-width: 3.5rem; text-align: center; padding: 0.05rem 0.6rem; border-radius: 9999px; background: #f3f4f6; color: #6b7280; font-weight: 700; font-size: 1rem; }
+.rq-count:empty { display: none; }
+.rq-count.is-correct { background: #dcfce7; color: #15803d; }
+.rq-count.is-wrong { background: #fee2e2; color: #b91c1c; }
+.rq-summary { margin-top: 0.5rem; font-weight: 700; color: #1f2937; }
