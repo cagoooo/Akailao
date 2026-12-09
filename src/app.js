@@ -12117,10 +12117,22 @@ function setupEventListeners() {
             };
             _submitBtn.disabled = true;
 
+            EnterProgress.show(code); // 🆕 [V4.8.1]
+
             // 🆕 [V4.6.0] 教室代碼先申請先用：沒人用就登記給自己；別人在用就擋下（可用邀請碼加入）
             _submitBtn.innerHTML = '<span class="cb-loading-spinner"></span><span>檢查教室代碼…</span>';
-            let _claim = await ClassroomClaims.ensure(code, auth.currentUser);
+            let _claim;
+            try {
+                _claim = await ClassroomClaims.ensure(code, auth.currentUser);
+            } catch (error) {
+                console.error('檢查教室代碼失敗:', error);
+                EnterProgress.hide();
+                _restoreBtn();
+                showMessage(`進入教室失敗：${error.message}`, 'error');
+                return;
+            }
             if (!_claim.ok) {
+                EnterProgress.hide();
                 const _r = await showClassroomCodeBlocked(code, _claim);
                 if (_r.action !== 'joined') {
                     _restoreBtn();
@@ -12130,11 +12142,13 @@ function setupEventListeners() {
                     return;
                 }
                 _claim = _r.result;
+                EnterProgress.show(code);
             }
             if (_claim.error) console.warn('[Teacher] 查詢教室代碼歸屬失敗，先照常進入（資料庫規則仍會把關）：', _claim.error?.message);
             currentClaimRole = _claim.role;
 
             _submitBtn.innerHTML = '<span class="cb-loading-spinner"></span><span>同步題庫中…</span>';
+            EnterProgress.step(1);
 
             try {
                 classroomCode = code;
@@ -12151,6 +12165,7 @@ function setupEventListeners() {
 
                 // 🆕 [V4.0.3] 題庫同步完成，進入第二步
                 _submitBtn.innerHTML = '<span class="cb-loading-spinner"></span><span>建立教室中…</span>';
+                EnterProgress.step(2);
 
                 // Set initial classroom state in Firestore, including isPaused: false
                 const controlRef = doc(db, 'artifacts', baseAppId, 'public', 'data', 'classrooms', classroomCode, 'settings', 'control');
@@ -12165,6 +12180,7 @@ function setupEventListeners() {
                 _upsertMyClass(classroomCode); // 🆕 [V4.2.9] ARCH-1：加入/更新「我的班級」清單（保留既有標籤）
                 classStartTime = Date.now();
                 showView('teacherMenu');
+                EnterProgress.done();
                 updateCoTeacherButton();
                 ReadingDraft.hintIfAny(); // 🆕 [V4.6.3] 有上次準備好的閱讀測驗就提醒
                 _restoreBtn(); // 🆕 [V4.6.1] 成功也要還原按鈕：否則下課回到選教室畫面時，按鈕仍卡在「建立教室中…」而且按不動
@@ -12180,6 +12196,7 @@ function setupEventListeners() {
                 UsageNotify.login('teacher', '教師', classroomCode);
             } catch (error) {
                 console.error('進入教室失敗:', error);
+                EnterProgress.hide();
                 _restoreBtn(); // 失敗時還原按鈕，讓老師可重試
                 showMessage(`進入教室失敗：${error.message}`, 'error');
 
@@ -15718,6 +15735,66 @@ function _renameMyClass(code) {
     const nl = prompt(`班級名稱（教室代碼：${code}）`, c.label || code);
     if (nl && nl.trim()) { c.label = nl.trim().slice(0, 30); _persistMyClasses(); _renderMyClasses(); }
 }
+
+// 🆕 [V4.8.1] 進入教室的進度畫面：點下班級立刻有回饋、顯示三個步驟，並擋住重複點擊
+const EnterProgress = (() => {
+    const STEPS = ['檢查教室代碼', '同步題庫', '開啟教室'];
+    let overlay = null;
+    let timers = [];
+
+    function clearTimers() { timers.forEach(clearTimeout); timers = []; }
+
+    function hide() {
+        clearTimers();
+        overlay?.remove();
+        overlay = null;
+    }
+
+    function show(code) {
+        hide();
+        overlay = document.createElement('div');
+        overlay.className = 'cb-enter-overlay';
+        overlay.innerHTML = `
+            <div class="cb-enter-card" role="status" aria-live="polite">
+                <div class="cb-enter-icon">🏫</div>
+                <p class="cb-enter-title">正在進入教室</p>
+                <p class="cb-enter-code"></p>
+                <div class="cb-enter-bar"><span></span></div>
+                <ol class="cb-enter-steps">${STEPS.map(t => `<li><i></i>${t}</li>`).join('')}</ol>
+                <p class="cb-enter-slow" hidden>網路比較慢，請再等一下…</p>
+                <button type="button" class="cb-enter-reload" hidden>重新整理頁面</button>
+            </div>`;
+        overlay.querySelector('.cb-enter-code').textContent = code;
+        overlay.querySelector('.cb-enter-reload').addEventListener('click', () => window.location.reload());
+        document.body.appendChild(overlay);
+        step(0);
+        const el = overlay;
+        timers.push(setTimeout(() => { el.querySelector('.cb-enter-slow').hidden = false; }, 6000));
+        timers.push(setTimeout(() => { el.querySelector('.cb-enter-reload').hidden = false; }, 15000));
+    }
+
+    function step(index) {
+        if (!overlay) return;
+        overlay.querySelectorAll('.cb-enter-steps li').forEach((li, i) => {
+            li.className = i < index ? 'is-done' : i === index ? 'is-active' : '';
+        });
+        overlay.querySelector('.cb-enter-bar span').style.width = `${[15, 50, 82, 100][index]}%`;
+    }
+
+    // 全部打勾後淡出（教師面板已在後面顯示，不拖慢進入速度）
+    function done() {
+        if (!overlay) return;
+        clearTimers();
+        step(STEPS.length);
+        overlay.querySelector('.cb-enter-title').textContent = '進入成功！';
+        const el = overlay;
+        overlay = null;
+        setTimeout(() => el.classList.add('is-leaving'), 350);
+        setTimeout(() => el.remove(), 700);
+    }
+
+    return { show, step, done, hide };
+})();
 
 function _enterClass(code) {
     const inp = document.getElementById('teacher-classroom-code-input');
