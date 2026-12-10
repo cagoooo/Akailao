@@ -10451,6 +10451,7 @@ async function endClassSession() {
                 ['presence records', () => _deleteAllDocs(_roomCol('presence'))],
                 ['photo wall archives', () => _deleteAllDocs(_roomCol('photoWall'))], // [v3.8.27] 節省雲端空間
                 ['team scores', () => _deleteAllDocs(_roomCol('teamScores'))],
+                ['waiting game scores', () => _deleteAllDocs(_roomCol('waitingGameScores'))], // 🆕 [V4.8.6] 下一班重新排名
                 ['old error logs (>7d)', () => _deleteAllDocs(_roomCol('errors'), d => (d.data().tsLocal || 0) < _errCutoff)],
             ];
             const _t0 = performance.now();
