@@ -1523,7 +1523,7 @@ const HighlighterManager = (function () {
         if (clearBtn) {
             const newClearBtn = clearBtn.cloneNode(true);
             clearBtn.parentNode.replaceChild(newClearBtn, clearBtn);
-            newClearBtn.addEventListener('click', () => clearAllHighlights(mode, textDisplayId));
+            newClearBtn.addEventListener('click', () => confirmClearHighlights(mode, textDisplayId));
         }
 
         initializedRef.value = true;
@@ -2032,6 +2032,37 @@ const HighlighterManager = (function () {
     }
 
     /**
+     * 🆕 [V4.8.7] 紅色「清除」會刪掉全部重點、無法復原，先問一次再清，避免誤按
+     */
+    function confirmClearHighlights(mode, textDisplayId) {
+        const count = document.getElementById(textDisplayId)?.querySelectorAll('mark.highlight').length || 0;
+        if (!count) { showMessage('目前沒有畫任何重點', 'info'); return; }
+        document.getElementById('clear-highlight-confirm')?.remove();
+
+        const overlay = document.createElement('div');
+        overlay.id = 'clear-highlight-confirm';
+        overlay.setAttribute('role', 'alertdialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.setAttribute('aria-labelledby', 'clear-highlight-title');
+        overlay.innerHTML = `
+            <div class="chc-card">
+                <h3 id="clear-highlight-title">🧽 要清除全部重點嗎？</h3>
+                <p>你畫的 <strong>${count}</strong> 段重點會全部不見，<strong>無法復原</strong>。<br>只想擦掉一小段，請按「取消」，改用黃色的「擦除」。</p>
+                <div class="chc-actions">
+                    <button type="button" class="chc-cancel">取消，保留重點</button>
+                    <button type="button" class="chc-ok">確定全部清除</button>
+                </div>
+            </div>`;
+        const close = () => overlay.remove();
+        overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+        overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+        overlay.querySelector('.chc-cancel').addEventListener('click', close);
+        overlay.querySelector('.chc-ok').addEventListener('click', () => { close(); clearAllHighlights(mode, textDisplayId); });
+        document.body.appendChild(overlay);
+        overlay.querySelector('.chc-cancel').focus();
+    }
+
+    /**
      * 清除所有標註
      */
     function clearAllHighlights(mode = 'student', textDisplayId = 'reading-text-display') {
@@ -2065,6 +2096,7 @@ const HighlighterManager = (function () {
         const textDisplayId = mode === 'teacher' ? 'view-reading-text-display' : 'reading-text-display';
         const buttonSelector = mode === 'teacher' ? '.teacher-highlighter-btn' : '.highlighter-btn';
 
+        document.getElementById('clear-highlight-confirm')?.remove(); // 換題時關掉未回答的確認框
         clearAllHighlights(mode, textDisplayId);
 
         if (mode === 'teacher') {
