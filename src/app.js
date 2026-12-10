@@ -12285,6 +12285,13 @@ function setupEventListeners() {
                 // Set initial classroom state in Firestore, including isPaused: false
                 const controlRef = doc(db, 'artifacts', baseAppId, 'public', 'data', 'classrooms', classroomCode, 'settings', 'control');
                 await setDoc(controlRef, { active_mode: 'waiting', teacherId: userId, teacherActiveAt: Date.now(), backgroundImage: null, isPaused: false, multiple_choice_questions: null, timer: null }, { merge: true });
+
+                // 🆕 [V4.8.8] 老師每次進教室就清掉配對遊戲舊成績：上一班沒按下課（直接關掉）也不會留到這一班。
+                //   協同老師是上課中途加入的，不清。
+                if (_claim.role !== 'co') {
+                    _deleteAllDocs(collection(db, 'artifacts', baseAppId, 'public', 'data', 'classrooms', classroomCode, 'waitingGameScores'))
+                        .catch(e => console.warn('[Teacher] 清除舊的遊戲排行榜失敗:', e?.message));
+                }
                 isResponsePaused = false; // Initialize local state
                 updateTeacherPauseButtonUI(); // Update button UI
                 currentMultipleChoiceQuestions = null; // Ensure this is cleared on new class
