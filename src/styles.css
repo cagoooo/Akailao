@@ -5374,3 +5374,22 @@ body {
 #student-countdown { position: fixed; top: 0.5rem; left: 50%; transform: translateX(-50%); z-index: 8500; padding: 0.4rem 1.25rem; border-radius: 9999px; background: #2d2416; color: #fff; font-size: 1.5rem; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3); pointer-events: none; }
 #student-countdown.is-urgent { background: #b91c1c; animation: student-countdown-pulse 1s ease-in-out infinite; }
 @keyframes student-countdown-pulse { 50% { transform: translateX(-50%) scale(1.08); } }
+
+/* 🆕 [V4.8.5] 等待畫面電腦端雙欄：左邊配對遊戲、右邊即時排行榜，一個畫面看完不用往下捲 */
+@media (min-width: 1024px) {
+    #app-container:has(#student-waiting-view:not(.hidden)) { max-width: 76rem; }
+    #student-waiting-view { padding-top: 0.5rem; padding-bottom: 0; }
+    #student-waiting-view #student-welcome-msg { font-size: 1.5rem; margin-bottom: 0.5rem; }
+    #student-waiting-view #waiting-loading { margin-bottom: 0.5rem; }
+    #student-waiting-view #waiting-loading > div { padding: 0.4rem 0.75rem; }
+    #student-waiting-view .wg-wrap { max-width: none; }
+    #student-waiting-view .wg-layout { display: grid; grid-template-columns: minmax(0, 1fr) 21rem; gap: 1.25rem; align-items: start; padding: 1rem; margin-bottom: 0; }
+    #student-waiting-view .wg-main h3 { font-size: 1.4rem; margin-bottom: 0.5rem; }
+    #student-waiting-view .wg-main h3 + div { margin-bottom: 0.75rem; }
+    #student-waiting-view .wg-main h3 + div > div { padding: 0.25rem; }
+    #student-waiting-view .wg-main h3 + div p:last-child { font-size: 1.5rem; line-height: 1.8rem; }
+    #student-waiting-view #memory-game-grid { margin-bottom: 0.75rem; }
+    /* 卡片高度跟著螢幕高度縮放，四排一定放得進畫面 */
+    #student-waiting-view .memory-card { height: clamp(3rem, calc((100vh - 25rem) / 4), 7rem); }
+    #student-waiting-view #waiting-game-leaderboard { margin-top: 0; max-height: calc(100vh - 10rem); overflow-y: auto; }
+}
