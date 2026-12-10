@@ -5412,6 +5412,7 @@ function listenToInteractionMode() {
         if (!docSnap.exists()) {
             // Teacher has ended the class session (control document deleted)
             console.log("[Student] Teacher has ended the class session.");
+            StudentTimer.hide(); // 🆕 [V4.8.4]
             classroomCode = null; // Clear student's classroom code
             studentName = null; // Clear student's name
             document.getElementById('user-id-display').textContent = userId; // Reset user ID display
@@ -5437,6 +5438,7 @@ function listenToInteractionMode() {
         }
 
         const data = docSnap.data();
+        if (currentRole === 'student') StudentTimer.sync(data.timer); // 🆕 [V4.8.4]
         const newMode = data.active_mode || 'waiting';
         const newIsResponsePaused = data.isPaused || false;
         const newBackgroundImage = data.backgroundImage || null;
@@ -10588,9 +10590,77 @@ let _autoLockTimer = null;     // setTimeout id（到時鎖定）
 let _autoLockInterval = null;  // setInterval id（每秒更新倒數顯示）
 let _autoLockEndTs = null;     // 結束時間戳
 
+// 🆕 [V4.8.4] 倒數同步給學生：老師把「結束時間（伺服器時間）」寫進教室設定，學生端自己跑秒。
+//   各台電腦的時鐘不一定準，兩邊都用網站回應的 Date 標頭校正。
+let _serverClockOffset = 0;
+const _serverClockReady = fetch(`${window.location.pathname}?clock=${Date.now()}`, { method: 'HEAD', cache: 'no-store' })
+    .then(res => {
+        const serverMs = Date.parse(res.headers.get('date'));
+        if (serverMs) _serverClockOffset = serverMs + 500 - Date.now();
+    })
+    .catch(() => { /* 取不到就用本機時間 */ });
+
+const StudentTimer = (() => {
+    let endsAt = 0, interval = null, hideTimeout = null;
+
+    function hide() {
+        clearInterval(interval); clearTimeout(hideTimeout);
+        interval = hideTimeout = null;
+        endsAt = 0;
+        document.getElementById('student-countdown')?.remove();
+    }
+
+    function render() {
+        if (currentRole !== 'student') return hide();
+        let el = document.getElementById('student-countdown');
+        if (!el) {
+            el = document.createElement('div');
+            el.id = 'student-countdown';
+            el.setAttribute('role', 'timer');
+            document.body.appendChild(el);
+        }
+        const remain = Math.max(0, Math.ceil((endsAt - (Date.now() + _serverClockOffset)) / 1000));
+        el.textContent = remain > 0 ? `⏱️ 剩下 ${Math.floor(remain / 60)}:${String(remain % 60).padStart(2, '0')}` : '⏰ 時間到！';
+        el.classList.toggle('is-urgent', remain <= 30);
+        if (remain === 0 && !hideTimeout) {
+            clearInterval(interval);
+            hideTimeout = setTimeout(hide, 5000);
+        }
+    }
+
+    function sync(timer) {
+        const next = Number(timer?.endsAt) || 0;
+        if (!next) {
+            // 時間到時老師端會清掉倒數：讓「時間到」多停幾秒
+            if (endsAt && endsAt - (Date.now() + _serverClockOffset) <= 3000) {
+                endsAt = Math.min(endsAt, Date.now() + _serverClockOffset);
+                render();
+                return;
+            }
+            return hide();
+        }
+        if (next === endsAt) return;
+        _serverClockReady.then(() => {
+            hide();
+            // 老師當掉或關掉分頁留下的舊倒數，不顯示
+            if (next - (Date.now() + _serverClockOffset) <= 0) return;
+            endsAt = next;
+            interval = setInterval(render, 250);
+            render();
+        });
+    }
+
+    return { sync, hide };
+})();
+
 function _clearAutoLock() {
     if (_autoLockTimer) { clearTimeout(_autoLockTimer); _autoLockTimer = null; }
     if (_autoLockInterval) { clearInterval(_autoLockInterval); _autoLockInterval = null; }
+    if (_autoLockEndTs && classroomCode) {
+        // 用 updateDoc：下課後設定文件已刪除時不要又建回來
+        updateDoc(doc(db, 'artifacts', baseAppId, 'public', 'data', 'classrooms', classroomCode, 'settings', 'control'), { timer: null })
+            .catch(e => console.warn('[AutoLock] 清除學生端倒數失敗:', e?.message));
+    }
     _autoLockEndTs = null;
     const sel = document.getElementById('auto-lock-select');
     if (sel) {
@@ -10624,6 +10694,16 @@ function startAutoLock(minutes) {
     };
     tick();
     _autoLockInterval = setInterval(tick, 1000);
+
+    const endTs = _autoLockEndTs;
+    _serverClockReady.then(() => {
+        if (_autoLockEndTs !== endTs) return; // 這段時間內老師已取消或重設
+        return setDoc(doc(db, 'artifacts', baseAppId, 'public', 'data', 'classrooms', classroomCode, 'settings', 'control'),
+            { timer: { endsAt: endTs + _serverClockOffset } }, { merge: true });
+    }).catch(e => {
+        console.error('[AutoLock] 倒數同步給學生失敗:', e);
+        showMessage('⚠️ 學生端看不到倒數（同步失敗），老師端仍會照時間鎖定。', 'warning', 5000);
+    });
 
     _autoLockTimer = setTimeout(async () => {
         if (_autoLockInterval) { clearInterval(_autoLockInterval); _autoLockInterval = null; }
@@ -12171,7 +12251,7 @@ function setupEventListeners() {
 
                 // Set initial classroom state in Firestore, including isPaused: false
                 const controlRef = doc(db, 'artifacts', baseAppId, 'public', 'data', 'classrooms', classroomCode, 'settings', 'control');
-                await setDoc(controlRef, { active_mode: 'waiting', teacherId: userId, teacherActiveAt: Date.now(), backgroundImage: null, isPaused: false, multiple_choice_questions: null }, { merge: true });
+                await setDoc(controlRef, { active_mode: 'waiting', teacherId: userId, teacherActiveAt: Date.now(), backgroundImage: null, isPaused: false, multiple_choice_questions: null, timer: null }, { merge: true });
                 isResponsePaused = false; // Initialize local state
                 updateTeacherPauseButtonUI(); // Update button UI
                 currentMultipleChoiceQuestions = null; // Ensure this is cleared on new class

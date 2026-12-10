@@ -5369,3 +5369,8 @@ body {
 @keyframes cb-enter-in { from { opacity: 0; } }
 @keyframes cb-enter-spin { to { transform: rotate(360deg); } }
 @keyframes cb-enter-bob { 50% { transform: translateY(-4px); } }
+
+/* 🆕 [V4.8.4] 學生端倒數計時（不擋點擊） */
+#student-countdown { position: fixed; top: 0.5rem; left: 50%; transform: translateX(-50%); z-index: 8500; padding: 0.4rem 1.25rem; border-radius: 9999px; background: #2d2416; color: #fff; font-size: 1.5rem; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3); pointer-events: none; }
+#student-countdown.is-urgent { background: #b91c1c; animation: student-countdown-pulse 1s ease-in-out infinite; }
+@keyframes student-countdown-pulse { 50% { transform: translateX(-50%) scale(1.08); } }
