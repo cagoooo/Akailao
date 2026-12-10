@@ -8,7 +8,7 @@ import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "firebase/app-ch
 import { initUsageNotify, UsageNotify, noteBrowserStorageLost } from "./usage-notify.js";
 import { createClassroomClaims, maskName, formatInviteCode, normalizeInviteCode } from "./classroom-claims.js";
 import { canCaptureTab, captureTabImage } from "./tab-capture.js";
-import { computeReadingRankings, findMyReadingRank, buildMyBonusModalPayload } from "./reading-rank.mjs"; // 🆕 [V4.7.19] 閱讀測驗個人即時排名與加分查詢
+import { computeReadingRankings, findMyReadingRank, buildMyBonusModalPayload, highlightCoverageFactor } from "./reading-rank.mjs"; // 🆕 [V4.7.19] 閱讀測驗個人即時排名與加分查詢
 
 // --- Global Variables ---
 // Max dimension (px) for user uploaded images to prevent excessively large files.
@@ -2341,11 +2341,12 @@ const HighlightScoringEngine = (function () {
         let timeDistribution = 0;
         let totalScore = 0;
 
-        if (coverageRate > 60) {
-            // 覆蓋率太高 = 亂畫，所有項目都不加分
-            console.log(`[calculateScore] 覆蓋率 ${coverageRate.toFixed(1)}% 超過60%，不加分`);
-        } else {
-            // 覆蓋率合理才開始計算各項分數
+        // 🆕 [V4.8.3] 超過 60% 改為打折（見 highlightCoverageFactor），完全不採計時各項才歸零
+        const sortedForCount = [...highlights].sort((a, b) => a.startOffset - b.startOffset);
+        const segments = sortedForCount.reduce((n, h, i) => (i && h.startOffset - (sortedForCount[i - 1].startOffset + sortedForCount[i - 1].length) > 10) ? n + 1 : n, 1);
+        const factor = highlightCoverageFactor(coverageRate, highlights.length, segments);
+
+        if (factor > 0) {
             colorDiversity = calculateColorDiversity(highlights);
             precision = calculatePrecision(highlights, totalTextLength);
             segmentation = calculateSegmentation(highlights);
@@ -2354,7 +2355,7 @@ const HighlightScoringEngine = (function () {
 
             // 總分（各項加分累計，無上限）
             const rawTotal = colorDiversity + precision + segmentation + relevance + timeDistribution;
-            totalScore = rawTotal;
+            totalScore = Math.round(rawTotal * factor);
         }
 
         const sorted = [...highlights].sort((a, b) => a.startOffset - b.startOffset);
@@ -6252,9 +6253,10 @@ function buildHighlightBonusCardHtml(analysis, opts = {}) {
             </li>`;
     }).join('');
 
-    const overDrawn = coverage > 60
-        ? `<div class="hb-warn">⚠️ 畫重點超過全文 60%（目前 ${coverage}%），這次各項都不加分。下次只畫關鍵句喔！</div>`
-        : '';
+    const rawSum = HIGHLIGHT_BONUS_ITEMS.reduce((sum, item) => sum + (Number(breakdown[item.key]) || 0), 0);
+    const overDrawn = coverage <= 60 ? '' : (score > 0
+        ? `<div class="hb-warn">⚠️ 畫了全文 ${coverage}%（建議 60% 以內），各項合計 ${rawSum} 分打折後 +${score} 分。下次只畫關鍵句，就能拿滿！</div>`
+        : `<div class="hb-warn">⚠️ 畫重點超過全文 60%（目前 ${coverage}%），這次沒有加分。下次只畫關鍵句喔！</div>`);
 
     return `
         <div class="hb-card">

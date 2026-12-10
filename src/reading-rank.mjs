@@ -133,6 +133,17 @@ export function findMyReadingRank(rankedStudents, studentName, topLimit = 10) {
     };
 }
 
+// 🆕 [V4.8.3] 畫太多不再一刀歸零：超過 60% 依覆蓋率打折（折數乘在五項合計上）。
+//   超過 60% 時要有至少 8 個標註、分散 3 段以上，才算是邊讀邊畫；超過 90% 視為整篇塗滿。
+export function highlightCoverageFactor(coverageRate, highlightCount, segmentCount) {
+    const rate = Number(coverageRate) || 0;
+    if (rate <= 60) return 1;
+    if (rate > 90 || (Number(highlightCount) || 0) < 8 || (Number(segmentCount) || 0) < 3) return 0;
+    if (rate <= 70) return 0.7;
+    if (rate <= 80) return 0.5;
+    return 0.3;
+}
+
 /**
  * 將學生本人的排名與筆記分析整理成可直接交給 buildHighlightBonusCardHtml 的資料。
  * 即使學生沒畫重點（highlightAnalysis 為 null），也會補上 0 分分析結構，確保一定能查詢。
@@ -172,7 +183,9 @@ export function buildMyBonusModalPayload(myRankInfo) {
     if (highlightCount === 0) {
         tip = '這次還沒使用螢光筆畫重點，下次邊讀邊用不同顏色標記關鍵句，就能拿額外加分喔！';
     } else if (coverageRate > 60) {
-        tip = '畫重點超過全文 60% 這次不加分，下次只挑關鍵句子畫，就能輕鬆拿到加分喔！';
+        tip = analysis.score > 0
+            ? '你讀得很認真！下次只挑關鍵句畫在全文 60% 以內，加分就不會打折喔！'
+            : '畫重點超過全文 60% 加分會打折或不計分，下次只挑關鍵句子畫，就能拿到完整加分喔！';
     } else if (analysis.score > 0) {
         tip = '筆記品質越好，加分越多！繼續保持！';
     } else {
