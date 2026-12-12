@@ -695,7 +695,7 @@ function reserveSharedAiCall(featureLabel = 'AI 出題') {
 // ===== 🆕 [V4.7.2] 共用 AI 每天 3 次：固定顯示在「AI 設定」與各 AI 按鈕下方 =====
 // 以前只有按下 AI 按鈕時跳一下會消失的提示，老師不知道有每天 3 次的限制。
 // 剩餘次數讀後端記帳文件 rateLimits/user_<uid>_<台北日期>（規則只准讀自己的），讀不到才用本機紀錄。
-const SHARED_AI_EXTENSION_URL = 'https://cagoooo.github.io/Akailao/extension.html';
+const SHARED_AI_EXTENSION_URL = 'https://chromewebstore.google.com/detail/ppkhnnjlbgjhdmellcikhlabhmhkehne'; // 🆕 [V4.8.9] 擴充套件已上架 Chrome 商店，直接連到商店頁（以前是教學頁）
 const SHARED_AI_NOTE_ANCHORS = [
     { id: 'ai-generate-reading-btn', where: 'self' },
     { id: 'ai-generate-mc-btn', where: 'self' },
@@ -746,7 +746,7 @@ function showAiQuotaUsedUpNotice() {
                 <p>歡迎下載<strong>剛好學 Chrome 擴充套件</strong>，用您自己的個人免費 Gemini 額度生成題目，<strong>不受每天 ${max} 次的限制</strong>～</p>
                 <p class="aqu-tip">💡 申請免費金鑰請用<strong>個人 Gmail</strong>，不要用學校信箱（學校帳號沒有免費額度）</p>
                 <div class="aqu-actions">
-                    <a class="aqu-download" href="${SHARED_AI_EXTENSION_URL}" target="_blank" rel="noopener noreferrer">🧩 下載擴充套件</a>
+                    <a class="aqu-download" href="${SHARED_AI_EXTENSION_URL}" target="_blank" rel="noopener noreferrer">🧩 到商店安裝擴充套件</a>
                     <button type="button" class="aqu-key">🔑 在網站貼上自己的金鑰</button>
                 </div>
                 <p class="aqu-later">或明天（台北時間午夜後）再回來使用共用額度</p>

@@ -7,6 +7,7 @@
 - 類別：教育
 - 語言：中文（台灣）
 - 可見度：公開
+- 商店網址：https://chromewebstore.google.com/detail/ppkhnnjlbgjhdmellcikhlabhmhkehne（商品 ID `ppkhnnjlbgjhdmellcikhlabhmhkehne`，v1.0.1 於 2026-12-12 上架）
 - 首頁網址：https://cagoooo.github.io/Akailao/extension.html
 - 支援網址：https://github.com/cagoooo/Akailao/issues
 - 隱私權政策：https://cagoooo.github.io/Akailao/extension-privacy.html

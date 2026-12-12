@@ -15,9 +15,18 @@
 
 出完題目後，在下方剛好學畫面檢查文本與題目，沒問題就按「確認並開始互動」，學生端就會收到。
 
-## 安裝（未上架商店前的作法）
+## 安裝
 
+> 🧩 **已上架 Chrome 線上應用程式商店**：<https://chromewebstore.google.com/detail/ppkhnnjlbgjhdmellcikhlabhmhkehne>，按「加到 Chrome」就能安裝，之後自動更新。
 > 📖 圖文安裝教學：<https://cagoooo.github.io/Akailao/extension.html>
+
+### 方法一：從商店安裝（推薦）
+
+1. 開啟上面的商店頁，按「加到 Chrome」→「新增擴充功能」。
+2. 按工具列的拼圖圖示，把「剛好學 課堂互動助手」釘選出來。
+3. 點圖示（或按 `Alt + Shift + K`）就會打開側邊欄。
+
+### 方法二：開發版手動安裝（商店打不開時才用）
 
 1. 下載擴充套件壓縮檔：<https://cagoooo.github.io/Akailao/akailao-chrome-extension.zip>，解壓縮到一個**固定不會搬動**的資料夾（例如 `文件\剛好學擴充套件`）。
 2. Chrome 網址列輸入 `chrome://extensions`，打開右上角「開發人員模式」。

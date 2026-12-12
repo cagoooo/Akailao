@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>剛好學 Chrome 擴充套件｜下載與安裝教學</title>
-<meta name="description" content="剛好學 課堂互動助手 Chrome 擴充套件：在側邊欄直接使用剛好學，一鍵把網頁變成閱讀測驗。下載開發版、開啟開發人員模式安裝、設定自己的免費 Gemini 金鑰的完整圖文教學。">
-<meta property="og:title" content="剛好學 Chrome 擴充套件｜下載與安裝教學">
+<title>剛好學 Chrome 擴充套件｜一鍵安裝教學</title>
+<meta name="description" content="剛好學 課堂互動助手 Chrome 擴充套件：在側邊欄直接使用剛好學，一鍵把網頁變成閱讀測驗。到 Chrome 線上應用程式商店一鍵安裝（自動更新）、設定自己的免費 Gemini 金鑰的完整圖文教學。">
+<meta property="og:title" content="剛好學 Chrome 擴充套件｜一鍵安裝教學">
 <meta property="og:description" content="在 Chrome 側邊欄直接使用剛好學，一鍵把網頁變成 PIRLS 閱讀測驗。">
 <meta property="og:image" content="https://cagoooo.github.io/Akailao/extension-guide/use-reading.png">
 <link rel="icon" href="icons/favicon-32.png">
@@ -83,6 +83,8 @@
   .split img { border-radius: 12px; border: 1px solid var(--line); }
 
   /* FAQ */
+  details.devinstall { margin-top: 18px; }
+  details.devinstall > summary { font-weight: 700; }
   details { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; margin-bottom: 10px; }
   summary { cursor: pointer; font-weight: 700; }
   details p, details ul { margin: 8px 0 2px; }
@@ -146,14 +148,14 @@
 <div class="hero">
   <div class="wrap">
     <div>
-      <span class="badge">🧩 Chrome 擴充套件・開發版 v1.0.1</span>
+      <span class="badge">🧩 Chrome 擴充套件・商店正式上架 v1.0.1</span>
       <h1>剛好學 課堂互動助手</h1>
       <p class="lead">把剛好學放進 Chrome 側邊欄。看到好文章，按一下就變成 PIRLS 閱讀測驗；投票、搶答、派送網址也都在旁邊，不用再切換分頁和視窗。</p>
       <div class="cta">
-        <a class="btn btn-primary" href="akailao-chrome-extension.zip" download>⬇️ 下載擴充套件</a>
+        <a class="btn btn-primary" href="https://chromewebstore.google.com/detail/ppkhnnjlbgjhdmellcikhlabhmhkehne" target="_blank" rel="noopener noreferrer">🧩 到 Chrome 商店安裝</a>
         <a class="btn btn-ghost" href="#install">📖 看安裝步驟</a>
       </div>
-      <small>Chrome 線上應用程式商店版本準備上架中，上架前請先用這個開發版（要開「開發人員模式」，跟著下面步驟約 3 分鐘）。</small>
+      <small>已在 Chrome 線上應用程式商店上架，按「加到 Chrome」就能安裝，不用下載檔案、也不用開開發人員模式，之後還會自動更新。</small>
     </div>
     <img class="shot" src="extension-guide/use-reading.png" alt="側邊欄一鍵把網頁變成閱讀測驗的畫面" width="1280" height="800">
   </div>
@@ -177,9 +179,22 @@
 
   <section id="install">
     <div class="wrap">
-      <h2>安裝步驟（開發版）</h2>
-      <p class="sub">用電腦版 Chrome（Windows／Mac 都可以）。Chromebook 若被學校管理政策關閉開發人員模式，就要等商店上架。</p>
+      <h2>安裝步驟（商店版，約 1 分鐘）</h2>
+      <p class="sub">用電腦版 Chrome（Windows／Mac／Chromebook 都可以）。學校電腦若被管理政策擋掉，請洽資訊組開放。</p>
       <ol class="steps">
+        <li class="step">
+          <h3>打開商店頁，按「加到 Chrome」</h3>
+          <p><a href="https://chromewebstore.google.com/detail/ppkhnnjlbgjhdmellcikhlabhmhkehne" target="_blank" rel="noopener noreferrer">🧩 按這裡開啟「剛好學 課堂互動助手」商店頁</a></p>
+          <p>在頁面右上按藍色的「<strong>加到 Chrome</strong>」，跳出視窗再按「<strong>新增擴充功能</strong>」，等幾秒就裝好了。</p>
+        </li>
+        <li class="step">
+          <h3>把它釘選在工具列</h3>
+          <p>按 Chrome 右上角的🧩拼圖圖示，在「剛好學 課堂互動助手」旁按📌圖釘，之後一點就能打開側邊欄（或按 <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd>）。</p>
+        </li>
+      </ol>
+      <details class="devinstall">
+        <summary>🛠️ 商店打不開？改用「開發版」手動安裝（進階，一般不需要）</summary>
+        <ol class="steps">
         <li class="step">
           <h3>下載擴充套件壓縮檔</h3>
           <p><a href="akailao-chrome-extension.zip" download>⬇️ 按這裡下載 akailao-chrome-extension.zip</a></p>
@@ -208,7 +223,9 @@
           <img src="extension-guide/step-installed.png" alt="安裝完成後出現剛好學課堂互動助手的卡片" width="1100" height="560" loading="lazy">
           <p>最後按 Chrome 右上角的🧩拼圖圖示，在「剛好學 課堂互動助手」旁按📌圖釘，把它固定在工具列上。</p>
         </li>
-      </ol>
+        </ol>
+        <div class="note">開發版不會自動更新；若之後改從商店安裝，請先到 <code>chrome://extensions</code> 把開發版「移除」，避免出現兩個。</div>
+      </details>
     </div>
   </section>
 
@@ -292,11 +309,8 @@
   <section id="update">
     <div class="wrap">
       <h2>更新到新版</h2>
-      <ol>
-        <li>從本頁重新下載壓縮檔，解壓縮後<strong>覆蓋原本的資料夾</strong>（同一個位置）。</li>
-        <li>到 <code>chrome://extensions</code>，在「剛好學 課堂互動助手」卡片按 <strong>⟳</strong> 重新載入。</li>
-      </ol>
-      <p>等擴充套件在 Chrome 線上應用程式商店上架後，改從商店安裝就會自動更新；屆時記得把開發版移除，避免出現兩個。</p>
+      <p>從商店安裝的版本<strong>會自動更新</strong>，什麼都不用做。想立刻更新：到 <code>chrome://extensions</code>，打開右上角「開發人員模式」按「更新」即可。</p>
+      <p>如果你之前裝的是「開發版」（載入未封裝項目），請到 <code>chrome://extensions</code> 按該卡片的「移除」，再依上面步驟從商店安裝一次，之後就不用手動更新了。</p>
     </div>
   </section>
 
@@ -305,7 +319,7 @@
       <h2>常見問題</h2>
       <details>
         <summary>重開 Chrome 後擴充套件不見了？</summary>
-        <p>多半是資料夾被搬走、改名或刪除了。請把資料夾放回原位置，或重新做一次「載入未封裝項目」。</p>
+        <p>商店版不會這樣。如果你裝的是舊的開發版，多半是資料夾被搬走、改名或刪除了，建議直接改從商店安裝。</p>
       </details>
       <details>
         <summary>按出題說「需要設定金鑰」或金鑰無效？</summary>
@@ -341,7 +355,7 @@
   </div>
   <nav class="footer-links" aria-label="快速連結">
     <a class="footer-link" href="./">🏫 開啟剛好學</a>
-    <a class="footer-link" href="akailao-chrome-extension.zip" download>⬇️ 下載擴充套件</a>
+    <a class="footer-link" href="https://chromewebstore.google.com/detail/ppkhnnjlbgjhdmellcikhlabhmhkehne" target="_blank" rel="noopener noreferrer">🧩 到 Chrome 商店安裝</a>
     <a class="footer-link" href="extension-privacy.html">🔒 隱私權政策</a>
     <a class="footer-link" href="mailto:cagooo@gmail.com">✉️ 聯絡開發者</a>
   </nav>
@@ -349,7 +363,7 @@
     <p class="site-credit">Made with <span class="site-credit__heart" aria-label="愛心">❤️</span> by
       <a href="https://cagoooo.github.io/Akai/" target="_blank" rel="noopener noreferrer" class="site-credit__author">阿凱老師</a>
       <span class="footer-school"><span class="footer-dot" aria-hidden="true">・</span>桃園市龍潭區石門國民小學</span></p>
-    <p class="version-tag">擴充套件開發版 v1.0.1</p>
+    <p class="version-tag">擴充套件 v1.0.1（Chrome 商店版）</p>
   </div>
 </footer>
 
