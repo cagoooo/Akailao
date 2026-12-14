@@ -109,6 +109,66 @@ let currentTeacherGoogleUser = null; // 當前登入的老師 Google 用戶物�
 let _teacherAuthInProgress = false;  // popup 期間避免 onAuthStateChanged 搶先跳頁
 let _studentSwitchInProgress = false; // 🆕 [V4.6.1] 按「我是學生」時從老師帳號切回匿名，避免登入監聽把畫面跳回首頁
 
+// 🆕 [V4.9.0] 側邊欄關掉再打開：登入與教室的「還原狀態」＋「記住上次教室」。
+//   起因：擴充套件側邊欄關閉＝整個網頁銷毀，重開後入口頁會先露出來，狀態列還寫「請先登入」，老師以為登入掉了；
+//   而且登入若真的沒接上，舊版會把記住的教室代碼刪掉，老師重新登入後還要再輸入一次。
+let _authFirstSettled = false;   // 第一次登入判斷（還原或確定沒登入）是否已完成
+let _teacherRestoring = false;   // Google 老師登入已還原，正在還原教室
+function _isExtensionFrame() {
+    return window.parent !== window
+        && new URLSearchParams(window.location.search).get('from') === 'chrome-extension';
+}
+function _notifyExtensionState() {
+    try { window.__akailaoExtBridge?.onStateChanged?.(); } catch (e) { /* 橋接還沒就緒 */ }
+}
+// body.teacher-restoring：登入判斷中或還原教室中（樣式只在側邊欄 iframe 生效：頂端顯示「正在還原…」提示條）
+function _syncRestoringClass() {
+    document.body?.classList.toggle('teacher-restoring', !_authFirstSettled || _teacherRestoring);
+}
+function _settleAuth() {
+    if (_authFirstSettled) return;
+    _authFirstSettled = true;
+    _syncRestoringClass();
+    _notifyExtensionState();
+}
+function _setTeacherRestoring(on) {
+    _teacherRestoring = !!on;
+    _syncRestoringClass();
+    _notifyExtensionState();
+}
+_syncRestoringClass();
+// 上次進入的教室（只在擴充套件側邊欄使用；和 teacherClassroomCode 分開存，匿名身分清舊代碼時不會一起被刪）
+const LAST_TEACHER_CLASSROOM_KEY = 'akailao:last_teacher_classroom';
+const LAST_TEACHER_CLASSROOM_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+function rememberTeacherClassroom(code) {
+    try {
+        if (code) localStorage.setItem(LAST_TEACHER_CLASSROOM_KEY, JSON.stringify({ code: String(code), ts: Date.now() }));
+    } catch (e) { /* 無痕模式 */ }
+}
+function forgetTeacherClassroom() {
+    try { localStorage.removeItem(LAST_TEACHER_CLASSROOM_KEY); } catch (e) { /* 無痕模式 */ }
+}
+function getRememberedTeacherClassroom() {
+    try {
+        const v = JSON.parse(localStorage.getItem(LAST_TEACHER_CLASSROOM_KEY) || 'null');
+        if (v && v.code && Date.now() - (v.ts || 0) < LAST_TEACHER_CLASSROOM_TTL_MS) return String(v.code);
+    } catch (e) { /* 資料壞掉就當沒有 */ }
+    return '';
+}
+// 側邊欄裡老師（重新）登入後，自動回到上次的教室，不用再輸入代碼；每次載入只自動一次，失敗時停在代碼頁讓老師自己改
+let _autoEnterTried = false;
+function maybeAutoEnterRememberedClassroom() {
+    if (_autoEnterTried || !_isExtensionFrame()) return;
+    const code = getRememberedTeacherClassroom();
+    const input = document.getElementById('teacher-classroom-code-input');
+    const btn = document.getElementById('teacher-classroom-code-submit-btn');
+    if (!code || !input || !btn) return;
+    _autoEnterTried = true;
+    input.value = code;
+    showMessage(`已自動回到上次的教室「${code}」`, 'info', 4000);
+    setTimeout(() => btn.click(), 150);
+}
+
 // Use __app_id for the base Firestore path.
 const baseAppId = typeof __app_id !== 'undefined' ? __app_id : 'default-classroom-app';
 const ClassroomClaims = createClassroomClaims(db, baseAppId); // 🆕 [V4.6.0] 教室代碼先申請先用
@@ -10505,6 +10565,7 @@ async function endClassSession() {
 
         classroomCode = null; // Clear the classroom code after ending session
         localStorage.removeItem('teacherClassroomCode'); // Clear from local storage
+        forgetTeacherClassroom(); // 🆕 [V4.9.0] 下課了，側邊欄重新登入後不要再自動回到這間教室
         // 🆕 [V4.6.1] Google 登入的老師下課後保持登入，直接回到選教室畫面（科任老師換班不用重新登入）
         const _stayTeacher = !!(auth.currentUser && !auth.currentUser.isAnonymous && auth.currentUser.providerData?.length);
         currentClaimRole = 'none';
@@ -12069,6 +12130,7 @@ function setupEventListeners() {
                 updateTeacherProfileUI();
                 await loadTeacherProfile(currentUser.uid);
                 showView('teacherClassroomCode');
+                maybeAutoEnterRememberedClassroom();
                 return;
             }
             // 彈出 Google 帳號選擇器
@@ -12085,6 +12147,7 @@ function setupEventListeners() {
             updateTeacherProfileUI();
             await loadTeacherProfile(result.user.uid);
             showView('teacherClassroomCode');
+            maybeAutoEnterRememberedClassroom(); // 🆕 [V4.9.0] 側邊欄：重新登入後直接回到上次的教室
         } catch (error) {
             if (error.code === 'auth/popup-closed-by-user') {
                 try {
@@ -12094,6 +12157,7 @@ function setupEventListeners() {
                         updateTeacherProfileUI();
                         await loadTeacherProfile(recoveredUser.uid);
                         showView('teacherClassroomCode');
+                        maybeAutoEnterRememberedClassroom();
                     }
                 } catch (recoveryError) {
                     console.error('[Teacher] Google 登入後載入教師資料失敗:', recoveryError);
@@ -12181,6 +12245,7 @@ function setupEventListeners() {
 
     // NEW: Teacher classroom code input.
     document.getElementById('teacher-classroom-code-back-btn').addEventListener('click', async () => {
+        forgetTeacherClassroom(); // 🆕 [V4.9.0] 老師主動返回首頁，不要再自動回到上次的教室
         // 若已 Google 登入，返回首頁時登出並重新匿名登入，讓入口頁維持乾淨狀態
         if (currentTeacherGoogleUser) {
             currentTeacherGoogleUser = null;
@@ -12271,6 +12336,7 @@ function setupEventListeners() {
                 document.getElementById('teacher-menu-code-value').textContent = classroomCode; // Update classroom code in teacher menu
                 document.getElementById('end-class-monitor-button-text').textContent = `下課 教室代碼: ${classroomCode}`; // Update button text for monitor view
                 localStorage.setItem('teacherClassroomCode', classroomCode); // Persist teacher's classroom code
+                rememberTeacherClassroom(classroomCode); // 🆕 [V4.9.0] 側邊欄重開／重新登入後自動回到這間教室
 
                 // 🆕 [V4.0.0] Phase 2: 儲存老師個人資料到 Firestore（教室代碼跨裝置同步）
                 if (currentTeacherGoogleUser) {
@@ -16625,19 +16691,25 @@ async function initialize() {
                 // 頁面重整：還原老師工作區
                 currentTeacherGoogleUser = user;
                 updateTeacherProfileUI();
+                _settleAuth();
+                _setTeacherRestoring(true); // 🆕 [V4.9.0] 還原期間側邊欄狀態列顯示「還原中」，不再誤報「請先登入」
+                // 🆕 [V4.9.0] 還原途中任何一步出錯，都改回選教室畫面（已是 Google 登入），不要卡在入口頁
+                try {
 
-                // 嘗試從 localStorage 取回教室代碼（本機），再 fallback 到 Firestore
+                // 嘗試從 localStorage 取回教室代碼（本機），再 fallback 到 Firestore，最後（側邊欄）用上次記住的教室
                 let restoredCode = localStorage.getItem('teacherClassroomCode');
                 if (!restoredCode) {
                     const profile = await loadTeacherProfile(user.uid);
                     restoredCode = profile?.classroomCode || null;
                 }
+                if (!restoredCode && _isExtensionFrame()) restoredCode = getRememberedTeacherClassroom() || null;
 
                 // 🆕 [V4.6.0] 重新整理時也確認代碼歸屬；已被其他老師登記就回到輸入代碼畫面
                 if (restoredCode) {
                     const _claim = await ClassroomClaims.ensure(restoredCode, user);
                     if (!_claim.ok) {
                         localStorage.removeItem('teacherClassroomCode');
+                        forgetTeacherClassroom();
                         showView('teacherClassroomCode');
                         showMessage(`教室代碼「${restoredCode}」已由其他老師登記使用，請換一個代碼`, 'error', 7000);
                         return;
@@ -16651,6 +16723,7 @@ async function initialize() {
                     document.getElementById('teacher-menu-code-value').textContent = classroomCode;
                     document.getElementById('end-class-monitor-button-text').textContent = `下課 教室代碼: ${classroomCode}`;
                     localStorage.setItem('teacherClassroomCode', classroomCode);
+                    rememberTeacherClassroom(classroomCode);
 
                     const controlRef = doc(db, 'artifacts', baseAppId, 'public', 'data', 'classrooms', classroomCode, 'settings', 'control');
                     const docSnap = await getDoc(controlRef);
@@ -16680,10 +16753,19 @@ async function initialize() {
                     // Google 登入但無教室代碼 → 教室代碼輸入頁（auto-fill 已在 loadTeacherProfile 處理）
                     showView('teacherClassroomCode');
                 }
+
+                } catch (restoreErr) {
+                    console.error('[Auth] 還原老師教室途中失敗，改回選教室畫面:', restoreErr);
+                    showView('teacherClassroomCode');
+                    showMessage('還原上次的教室時發生問題，請重新選擇教室。', 'warning', 6000);
+                } finally {
+                    _setTeacherRestoring(false);
+                }
                 return;
             }
 
             // ── 匿名用戶：原有流程 ──
+            _settleAuth(); // 🆕 [V4.9.0] 確定不是 Google 老師登入（側邊欄據此才顯示「請先登入」）
             let savedTeacherClassroomCode = localStorage.getItem('teacherClassroomCode');
             // 🆕 [V4.6.1] 老師端一律要 Google 登入（資料庫只讓教室主人／協同老師改設定），
             //     匿名身分留下的老師代碼已無法操作教室，改回首頁請老師重新登入
@@ -16754,6 +16836,7 @@ async function initialize() {
         } else {
             // 🚀 OPTIMIZED: User is null 是 Firebase 認證流程的正常過渡狀態，不是錯誤
             console.log("[Auth] Waiting for authentication...");
+            _settleAuth();
             if (!_studentSwitchInProgress) showView('entry');
         }
     });
@@ -21753,6 +21836,9 @@ const ExtensionBridge = (() => {
             loggedIn: !!currentTeacherGoogleUser,
             classroomCode: teacherReady() ? classroomCode : '',
             hasPending: !!pending,
+            // 🆕 [V4.9.0] 還原中（登入判斷還沒完成，或 Google 登入已還原、正在回到教室）；側邊欄據此不顯示「請先登入」
+            restoring: !_authFirstSettled || _teacherRestoring,
+            lastClassroom: getRememberedTeacherClassroom(),
             busy: running,
             hasOwnKey: hasOwnGeminiKey(),
             version: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : ''
@@ -21952,7 +22038,7 @@ const ExtensionBridge = (() => {
         window.addEventListener('message', onMessage);
         document.documentElement.classList.add('in-extension-frame');
     }
-    return { onViewChanged, getState, onKeyChanged: () => post('state') };
+    return { onViewChanged, getState, onKeyChanged: () => post('state'), onStateChanged: () => post('state') };
 })();
 window.__akailaoExtBridge = ExtensionBridge;
 

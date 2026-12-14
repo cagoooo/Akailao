@@ -5403,3 +5403,14 @@ body {
 #clear-highlight-confirm button { flex: 1 1 9rem; min-height: 3rem; border-radius: .75rem; font-weight: 700; cursor: pointer; }
 #clear-highlight-confirm .chc-cancel { background: #16a34a; color: #fff; }
 #clear-highlight-confirm .chc-ok { background: #fff; color: #dc2626; border: 2px solid #fca5a5; }
+
+/* 🆕 [V4.9.0] Chrome 擴充套件側邊欄：關掉再打開時，頂端提示「正在還原登入與教室」（延遲 0.6 秒才出現，避免一閃而過） */
+html.in-extension-frame body.teacher-restoring::after {
+  content: '⏳ 正在還原你的登入與教室…';
+  position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
+  z-index: 9999; padding: .5rem 1rem; border-radius: 999px;
+  background: #1f3a2d; color: #fff; font-size: .9rem; font-weight: 700;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .25); pointer-events: none;
+  opacity: 0; animation: ext-restoring-in .25s ease .6s forwards;
+}
+@keyframes ext-restoring-in { to { opacity: 1; } }

@@ -116,14 +116,46 @@ function startHandshake() {
   helloTimer = setInterval(hello, 1000);
 }
 
+// 剛好學回報「還原中」超過這段時間還沒好，就不再顯示還原中（避免永遠卡在這個狀態）
+const RESTORE_MAX_MS = 25000;
+let restoringSince = 0;
+let restoreTimer = null;
+let lostLoginHinted = false;
+
 function renderState(state) {
   appState = state || appState;
   if (!appState) return;
+
+  // 側邊欄一關閉網頁就銷毀，重開後登入與教室要花一點時間還原：這段時間不要顯示「請先登入」
+  let restoring = false;
+  if (appState.restoring) {
+    if (!restoringSince) restoringSince = Date.now();
+    restoring = Date.now() - restoringSince < RESTORE_MAX_MS;
+    clearTimeout(restoreTimer);
+    if (restoring) restoreTimer = setTimeout(() => renderState(), RESTORE_MAX_MS - (Date.now() - restoringSince) + 100);
+  } else {
+    restoringSince = 0;
+    clearTimeout(restoreTimer);
+  }
+
+  if (lostLoginHinted && (appState.loggedIn || appState.teacherReady)) {
+    lostLoginHinted = false;
+    if (statusEl.textContent.startsWith('🔐')) setStatus('');
+  }
+
   if (appState.busy) setChip('AI 處理中…', 'wait');
+  else if (restoring) setChip(appState.lastClassroom ? `還原教室 ${appState.lastClassroom}…` : '還原登入中…', 'wait');
   else if (appState.teacherReady && appState.hasOwnKey === false) setChip(`教室 ${appState.classroomCode}・🔑 未設金鑰`, 'login');
   else if (appState.teacherReady) setChip(`教室 ${appState.classroomCode}`, 'ok');
   else if (appState.loggedIn) setChip('請選擇教室', 'login');
-  else setChip('請先登入老師帳號', 'login');
+  else if (appState.lastClassroom) {
+    // 登入狀態真的沒有保留（例如被登出、登入過期）：告訴老師怎麼一步回去，登入後網站會自動進入上次的教室
+    setChip(`請重新登入・教室 ${appState.lastClassroom}`, 'login');
+    if (!lostLoginHinted) {
+      lostLoginHinted = true;
+      setStatus(`🔐 登入狀態沒有保留下來。請在下方按「我是教師」用 Google 登入一次，登入後會自動回到上次的教室「${appState.lastClassroom}」，不用再輸入代碼。`, 'warn');
+    }
+  } else setChip('請先登入老師帳號', 'login');
 }
 
 window.addEventListener('message', (event) => {
