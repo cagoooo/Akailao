@@ -9,6 +9,7 @@ import { initUsageNotify, UsageNotify, noteBrowserStorageLost } from "./usage-no
 import { createClassroomClaims, maskName, formatInviteCode, normalizeInviteCode } from "./classroom-claims.js";
 import { canCaptureTab, captureTabImage } from "./tab-capture.js";
 import { computeReadingRankings, findMyReadingRank, buildMyBonusModalPayload, highlightCoverageFactor } from "./reading-rank.mjs"; // 🆕 [V4.7.19] 閱讀測驗個人即時排名與加分查詢
+import { readingAnswerKey, isReadingAnswerCorrect, readingAnswerList, isSameReadingAnswer, setReadingAnswer, formatReadingAnswer } from "./reading-answer.mjs"; // 🆕 [v4.10.0] 可多個答案都算對
 
 // --- Global Variables ---
 // Max dimension (px) for user uploaded images to prevent excessively large files.
@@ -5882,6 +5883,7 @@ function listenToInteractionMode() {
                 const currentReadingHash = readingData ? JSON.stringify(readingData.questions?.length) : null;
                 const contentChanged = currentReadingHash !== window.lastReadingHash;
                 if (contentChanged) window.lastReadingHash = currentReadingHash;
+                refreshStudentAnswerKey(readingData); // 🆕 [v4.10.0] 老師改答案後題數不變，畫面不會重畫
 
                 console.log('[Student] 📊 Reading condition check:', {
                     hasReadingData: !!readingData,
@@ -6041,7 +6043,7 @@ function listenToReadingLeaderboardTeacher() {
 function getReadingScoringAnswerKey(questions) {
     if (!Array.isArray(questions) || questions.length === 0) return null;
     if (questions.every(q => q && q.correctAnswer !== undefined)) {
-        return questions.map(q => q.correctAnswer);
+        return questions.map(readingAnswerKey);
     }
     if (Array.isArray(_secureAnswerKey) && _secureAnswerKey.length === questions.length) {
         return _secureAnswerKey;
@@ -6776,8 +6778,9 @@ function createStudentCard(student, container, mode, rankedStudents = []) {
             studentAnswers.forEach((ans, index) => {
                 if (questions[index]) {
                     // 🚀 CRITICAL FIX: 先判斷送分題再判斷正確，避免邏輯反向
-                    const isGivePointsReading = questions[index].correctAnswer === 0;
-                    const isCorrect = isGivePointsReading || (ans === questions[index].correctAnswer);
+                    const answerKey = readingAnswerKey(questions[index]);
+                    const isGivePointsReading = answerKey === 0;
+                    const isCorrect = isReadingAnswerCorrect(answerKey, ans);
                     if (isCorrect) correctCount++;
 
                     // 🚀 FIXED: 正確的優先級 - 送分題優先，然後正確，最後錯誤
@@ -6789,8 +6792,8 @@ function createStudentCard(student, container, mode, rankedStudents = []) {
                     } else {
                         readingIconClass = 'fa-times-circle text-red-500';
                     }
-                    const wrongHint = !isCorrect && ans > 0 && questions[index].correctAnswer !== 0
-                        ? `<span style="color:#888;font-size:10px;">(✓${questions[index].correctAnswer})</span>`
+                    const wrongHint = !isCorrect && ans > 0
+                        ? `<span style="color:#888;font-size:10px;">(✓${formatReadingAnswer(answerKey)})</span>`
                         : '';
                     answerContentHTML += `
                         <div class="flex items-center" style="gap:3px; padding:1px 0;">
@@ -7362,7 +7365,7 @@ function listenToStudentSubmissions(mode) {
                         const questions = readingComprehensionData.questions;
                         let correctCount = 0;
                         studentAnswers.forEach((ans, index) => {
-                            if (questions[index] && ans === questions[index].correctAnswer) {
+                            if (questions[index] && isReadingAnswerCorrect(readingAnswerKey(questions[index]), ans)) {
                                 correctCount++;
                             }
                         });
@@ -8200,7 +8203,7 @@ function downloadStudentResponses() {
             const option2 = `"${question.options[1].replace(/"/g, '""')}"`;
             const option3 = `"${question.options[2].replace(/"/g, '""')}"`;
             const option4 = `"${question.options[3].replace(/"/g, '""')}"`;
-            const correctAnswer = `選項${question.correctAnswer}`;
+            const correctAnswer = formatReadingAnswer(readingAnswerKey(question), '選項');
 
             csvData.push(`第${index + 1}題,${levelName},${questionText},${option1},${option2},${option3},${option4},${correctAnswer}`);
         });
@@ -8225,7 +8228,7 @@ function downloadStudentResponses() {
                 let correctCount = 0;
                 studentAnswers.forEach((ans, index) => {
                     // 🚀 CRITICAL FIX: 支援送分題（correctAnswer === 0 時無條件計為正確）
-                    if (readingComprehensionData.questions[index] && ((readingComprehensionData.questions[index].correctAnswer === 0) || (ans === readingComprehensionData.questions[index].correctAnswer))) {
+                    if (readingComprehensionData.questions[index] && isReadingAnswerCorrect(readingAnswerKey(readingComprehensionData.questions[index]), ans)) {
                         correctCount++;
                     }
                 });
@@ -8320,7 +8323,7 @@ function downloadStudentResponses() {
                 if (studentAnswer && studentAnswer > 0) {
                     const answerText = `選項${studentAnswer}`;
                     // 🚀 FIX: 支援送分題（correctAnswer === 0 時無條件計為正確）
-                    const isCorrect = (question.correctAnswer === 0) || (studentAnswer === question.correctAnswer);
+                    const isCorrect = isReadingAnswerCorrect(readingAnswerKey(question), studentAnswer);
                     const result = isCorrect ? '正確' : '錯誤';
                     row += `,${answerText},${result}`;
                 } else {
@@ -8859,7 +8862,7 @@ function drawReadingComprehensionChart(responses, questions) {
                 if (Array.isArray(studentAnswers) && studentAnswers[qIndex] !== undefined) {
                     answeredCount++;
                     // 🚀 FIX: 支援送分題（correctAnswer === 0 時無條件算為正確）
-                    if ((q.correctAnswer === 0) || (studentAnswers[qIndex] === q.correctAnswer)) {
+                    if (isReadingAnswerCorrect(readingAnswerKey(q), studentAnswers[qIndex])) {
                         correctCount++;
                     }
                 }
@@ -11080,7 +11083,7 @@ async function archiveCurrentQuizSnapshot() {
                         const q = readingComprehensionData.questions[i];
                         if (!q) return;
                         qStats[i].answeredCount++;
-                        if (q.correctAnswer === 0 || String(a) === String(q.correctAnswer)) {
+                        if (isReadingAnswerCorrect(readingAnswerKey(q), a)) {
                             correct++;
                             qStats[i].correctCount++;
                         }
@@ -17866,7 +17869,7 @@ async function downloadStatistics() {
 
                     studentAnswers.forEach((ans, index) => {
                         // 🚀 FIX: 支援送分題（correctAnswer === 0 時無條件計為正確）
-                        if (questions[index] && ((questions[index].correctAnswer === 0) || (String(ans) === String(questions[index].correctAnswer)))) {
+                        if (questions[index] && isReadingAnswerCorrect(readingAnswerKey(questions[index]), ans)) {
                             correctCount++;
                         }
                     });
@@ -17968,7 +17971,7 @@ async function downloadStatistics() {
                     if (student.answers[qIndex] !== undefined && student.answers[qIndex] !== 0) {
                         answeredCount++;
                         // 🚀 FIX: 支援送分題（correctAnswer === 0 時無條件計為正確）
-                        if ((q.correctAnswer === 0) || (String(student.answers[qIndex]) === String(q.correctAnswer))) {
+                        if (isReadingAnswerCorrect(readingAnswerKey(q), student.answers[qIndex])) {
                             correctCount++;
                         }
                     } else if (q.correctAnswer === 0) {
@@ -17980,7 +17983,7 @@ async function downloadStatistics() {
 
                 const correctRate = answeredCount > 0 ? ((correctCount / answeredCount) * 100).toFixed(1) : '0.0';
                 const questionText = q.question.length > 50 ? q.question.substring(0, 50) + '...' : q.question;
-                csv += `${qIndex + 1},"${questionText}",選項${q.correctAnswer},${answeredCount},${correctCount},${correctRate}%\n`;
+                csv += `${qIndex + 1},"${questionText}",${formatReadingAnswer(readingAnswerKey(q), '選項')},${answeredCount},${correctCount},${correctRate}%\n`;
             });
 
             csv += `\n`;
@@ -18013,7 +18016,7 @@ async function downloadStatistics() {
                     const studentAns = student.answers[qIndex];
                     if (studentAns && studentAns !== 0) {
                         // 🚀 FIX: 支援送分題（correctAnswer === 0 時無條件算為正確）
-                        const isCorrect = (q.correctAnswer === 0) || (String(studentAns) === String(q.correctAnswer)) ? '✓' : '✗';
+                        const isCorrect = isReadingAnswerCorrect(readingAnswerKey(q), studentAns) ? '✓' : '✗';
                         csv += `,選項${studentAns}${isCorrect}`;
                     } else {
                         csv += `,未作答`;
@@ -19576,8 +19579,11 @@ function readingGuideMayLeak(q) {
     const g = String(q?.guide || '');
     if (!g) return false;
     if (/答案是|正確答案|正解|所以選|應該選|答案為/.test(g)) return true;
-    const right = String(q?.options?.[(q.correctAnswer || 0) - 1] || '').replace(/[\s。．.！!？?「」『』]/g, '');
-    return right.length >= 2 && g.replace(/[\s「」『』]/g, '').includes(right);
+    const plain = g.replace(/[\s「」『』]/g, '');
+    return readingAnswerList(q.correctAnswer).some(n => {
+        const right = String(q?.options?.[n - 1] || '').replace(/[\s。．.！!？?「」『』]/g, '');
+        return right.length >= 2 && plain.includes(right);
+    });
 }
 
 // AI 出題指令裡「閱讀引導」的寫法（四種出題模式＋補題共用同一段）
@@ -19818,11 +19824,11 @@ async function displayReadingComprehensionForStudent(readingData) {
 
         // 🆕 NEW [v3.8.24] SEC-1: 把答案抽到私有閉包，然後從全域變數刪除
         // 這樣學生開 DevTools 輸入 readingComprehensionData.questions[0].correctAnswer → undefined
-        _secureAnswerKey = readingData.questions.map(q => q.correctAnswer);
+        _secureAnswerKey = readingData.questions.map(readingAnswerKey);
         // 從全域物件移除 correctAnswer（延遲 1 秒，確保渲染完畢）
         setTimeout(() => {
             if (readingComprehensionData && readingComprehensionData.questions) {
-                readingComprehensionData.questions.forEach(q => { delete q.correctAnswer; });
+                readingComprehensionData.questions.forEach(q => { delete q.correctAnswer; delete q.acceptedAnswers; });
                 console.log('[SEC-1] ✅ correctAnswer 已從全域移除（DevTools 看不到）');
             }
         }, 1000);
@@ -20252,6 +20258,21 @@ function parseMarkdownBold(text) {
 /**
  * Submit reading comprehension answer
  */
+// 🆕 [v4.10.0] 老師修改答案後，更新學生端正解，已交卷的人重畫 ✓／✗
+function refreshStudentAnswerKey(readingData) {
+    if (!_secureAnswerKey || !readingData?.questions || readingData.questions.length !== _secureAnswerKey.length) return;
+    // 學生端正解欄位會被刪掉；只有老師送來的完整資料才能拿來更新
+    if (!readingData.questions.every(q => q && q.correctAnswer !== undefined)) return;
+    const fresh = readingData.questions.map(readingAnswerKey);
+    if (JSON.stringify(fresh) === JSON.stringify(_secureAnswerKey)) return;
+    _secureAnswerKey = fresh;
+
+    const container = document.getElementById('reading-questions-container');
+    if (!container?.querySelector('.reading-result-summary')) return; // 還沒交卷
+    const answers = fresh.map((_, i) => Number(container.querySelector(`input[name="reading_q${i}"]:checked`)?.value) || 0);
+    markReadingResults(container, answers, fresh);
+}
+
 // 🆕 [V4.6.5] 交卷後讓學生知道哪幾題答錯（不顯示正確答案）
 //     每題卡片標「✓ 答對了／✗ 這題答錯了／這題沒有作答」，自己選錯的選項用紅框；上方列出答錯的題號，點了會跳過去。
 //     正確選項不會被標出來，答案仍只存在 _secureAnswerKey。
@@ -20265,7 +20286,7 @@ function markReadingResults(questionsContainer, answers, answerKey) {
         if (Number.isNaN(idx) || idx >= answerKey.length) return;
         const key = answerKey[idx];
         const ans = Number(answers[idx]) || 0;
-        const isRight = key === 0 || ans === key; // 0＝送分題
+        const isRight = isReadingAnswerCorrect(key, ans);
         card.querySelector('.reading-result-badge')?.remove();
         card.classList.remove('reading-result-right', 'reading-result-wrong');
         card.classList.add(isRight ? 'reading-result-right' : 'reading-result-wrong');
@@ -20496,15 +20517,10 @@ async function submitReadingAnswer() {
 
         // 🆕 MODIFIED [v3.8.24] SEC-1: 用私有閉包 _secureAnswerKey 計分（而非全域 correctAnswer）
         let correctCount = 0;
-        const answerKey = _secureAnswerKey || readingComprehensionData.questions.map(q => q.correctAnswer);
+        const answerKey = _secureAnswerKey || readingComprehensionData.questions.map(readingAnswerKey);
         answers.forEach((ans, index) => {
             if (index < answerKey.length) {
-                const correct = answerKey[index];
-                if (correct === 0) {
-                    correctCount++; // 送分題
-                } else if (ans === correct) {
-                    correctCount++;
-                }
+                if (isReadingAnswerCorrect(answerKey[index], ans)) correctCount++;
             }
         });
         const baseScore = Math.round((correctCount / readingComprehensionData.questions.length) * 100);
@@ -22094,6 +22110,8 @@ function showViewReadingQuestionsModal() {
 
         const questionDiv = document.createElement('div');
         questionDiv.className = 'bg-white p-4 rounded-lg border';
+        const answerKey = readingAnswerKey(q);
+        const accepted = readingAnswerList(answerKey);
         questionDiv.innerHTML = `
             <div class="flex items-center gap-2 mb-2">
                 <span class="font-bold text-lg">第 ${index + 1} 題</span>
@@ -22103,16 +22121,16 @@ function showViewReadingQuestionsModal() {
             <div class="space-y-1 ml-4">
                 ${q.options.map((opt, i) => `
                     <div class="flex items-center gap-2">
-                        <span class="font-bold ${i + 1 === q.correctAnswer ? 'text-green-600' : 'text-gray-600'}">${i + 1}.</span>
-                        <span class="${i + 1 === q.correctAnswer ? 'text-green-600 font-bold' : 'text-gray-700'}">${opt}</span>
-                        ${i + 1 === q.correctAnswer ? '<i class="fas fa-check-circle text-green-600 ml-2"></i>' : ''}
+                        <span class="font-bold ${accepted.includes(i + 1) ? 'text-green-600' : 'text-gray-600'}">${i + 1}.</span>
+                        <span class="${accepted.includes(i + 1) ? 'text-green-600 font-bold' : 'text-gray-700'}">${opt}</span>
+                        ${accepted.includes(i + 1) ? '<i class="fas fa-check-circle text-green-600 ml-2"></i>' : ''}
                         <span class="rq-count" data-q="${index}" data-opt="${i + 1}"></span>
                     </div>
                 `).join('')}
             </div>
             <div class="rq-summary" data-q="${index}"></div>
             <div class="mt-2 text-sm text-gray-600">
-                <span class="font-bold">正確答案：</span><span class="text-green-600 font-bold">${q.correctAnswer}</span>
+                <span class="font-bold">正確答案：</span><span class="text-green-600 font-bold">${formatReadingAnswer(answerKey)}</span>${accepted.length > 1 ? '（選任一個都算對）' : ''}
             </div>
             <div class="mt-3 pt-3 border-t border-gray-200">
                 <button 
@@ -22191,14 +22209,16 @@ function renderViewReadingAnswerCounts(answerSheets) {
             if (choice >= 1 && choice <= 4) counts[choice]++;
         });
         const answered = counts[1] + counts[2] + counts[3] + counts[4];
-        const isGivePoints = q.correctAnswer === 0;
+        const answerKey = readingAnswerKey(q);
+        const isGivePoints = answerKey === 0;
+        const accepted = readingAnswerList(answerKey);
 
         display.querySelectorAll(`.rq-count[data-q="${qIndex}"]`).forEach(badge => {
             const opt = Number(badge.dataset.opt);
             const count = counts[opt] || 0;
             badge.textContent = total ? `${count} 人` : '';
-            badge.classList.toggle('is-correct', count > 0 && opt === q.correctAnswer);
-            badge.classList.toggle('is-wrong', count > 0 && !isGivePoints && opt !== q.correctAnswer);
+            badge.classList.toggle('is-correct', count > 0 && accepted.includes(opt));
+            badge.classList.toggle('is-wrong', count > 0 && !isGivePoints && !accepted.includes(opt));
         });
 
         const summary = display.querySelector(`.rq-summary[data-q="${qIndex}"]`);
@@ -22213,7 +22233,7 @@ function renderViewReadingAnswerCounts(answerSheets) {
             summary.textContent = `本題送分・已交卷 ${total} 人${blankText}`;
             return;
         }
-        const right = counts[q.correctAnswer] || 0;
+        const right = accepted.reduce((sum, n) => sum + counts[n], 0);
         summary.textContent = `答對 ${right} 人・答錯 ${answered - right} 人${blankText}（答對率 ${Math.round((right / total) * 100)}%）`;
     });
 }
@@ -22246,7 +22266,7 @@ function hideViewReadingQuestionsModal() {
  * 🚀 NEW: 用於追蹤當前編輯的題目索引和選擇的新答案
  */
 let currentEditingQuestionIndex = null;
-let selectedNewAnswer = null;
+let selectedNewAnswers = new Set(); // 🆕 MODIFIED [v4.10.0]: 可勾選多個都算對的答案
 let isGivePoints = false;
 
 // 🚀 NEW: 修改歷史和成績快照
@@ -22264,129 +22284,107 @@ function showEditAnswerDialog(questionIndex) {
     }
 
     const question = readingComprehensionData.questions[questionIndex];
+    const currentKey = readingAnswerKey(question);
     currentEditingQuestionIndex = questionIndex;
-    selectedNewAnswer = null;
-    isGivePoints = false;
+    selectedNewAnswers = new Set(readingAnswerList(currentKey)); // 先勾好目前答案，老師再多點一個即可
+    isGivePoints = currentKey === 0;
 
     // 填充題目資訊
     document.getElementById('edit-answer-question-number').textContent = `第 ${questionIndex + 1} 題`;
     document.getElementById('edit-answer-question-text').textContent = question.question;
 
-    // 生成選項按鈕
-    const optionsContainer = document.getElementById('edit-answer-options-container');
-    optionsContainer.innerHTML = '';
+    renderEditAnswerChoices();
 
-    question.options.forEach((option, index) => {
-        const optionNumber = index + 1;
-        const isCurrentAnswer = optionNumber === question.correctAnswer;
-
-        const optionBtn = document.createElement('button');
-        optionBtn.className = `w-full p-3 text-left rounded-lg border-2 transition-all duration-200 ${isCurrentAnswer
-            ? 'bg-green-50 border-green-400 hover:bg-green-100'
-            : 'bg-white border-gray-300 hover:bg-gray-50 hover:border-gray-400'
-            }`;
-        optionBtn.dataset.optionNumber = optionNumber;
-
-        optionBtn.innerHTML = `
-            <div class="flex items-center gap-3">
-                <span class="font-bold text-lg ${isCurrentAnswer ? 'text-green-600' : 'text-gray-600'}">${optionNumber}.</span>
-                <span class="${isCurrentAnswer ? 'text-green-700 font-medium' : 'text-gray-800'}">${option}</span>
-                ${isCurrentAnswer ? '<span class="ml-auto text-sm bg-green-600 text-white px-2 py-0.5 rounded">目前答案</span>' : ''}
-            </div>
-        `;
-
-        // 綁定點擊事件
-        optionBtn.addEventListener('click', () => {
-            selectNewAnswer(optionNumber);
-        });
-
-        optionsContainer.appendChild(optionBtn);
-    });
-
-    // 綁定送分按鈕
-    document.getElementById('give-points-btn').addEventListener('click', () => {
-        selectGivePoints();
-    });
-
-    // 重置確認按鈕狀態
-    document.getElementById('confirm-edit-answer-btn').disabled = true;
+    // 用 onclick：每次開啟對話框不會重複綁定
+    document.getElementById('give-points-btn').onclick = selectGivePoints;
 
     // 顯示模態框
     document.getElementById('edit-reading-answer-modal').classList.remove('hidden');
 }
 
+/** 目前勾選的結果（0＝送分；沒勾任何一個回傳 null） */
+function getPendingAnswerKey() {
+    if (isGivePoints) return 0;
+    return selectedNewAnswers.size ? [...selectedNewAnswers].sort((a, b) => a - b) : null;
+}
+
+/** 依勾選狀態重畫選項、送分按鈕與確認按鈕 */
+function renderEditAnswerChoices() {
+    const question = readingComprehensionData.questions[currentEditingQuestionIndex];
+    const currentKey = readingAnswerKey(question);
+    const current = readingAnswerList(currentKey);
+    const container = document.getElementById('edit-answer-options-container');
+    container.innerHTML = '';
+
+    question.options.forEach((option, index) => {
+        const optionNumber = index + 1;
+        const checked = !isGivePoints && selectedNewAnswers.has(optionNumber);
+        const wasCurrent = current.includes(optionNumber);
+
+        const box = checked ? (wasCurrent ? 'bg-green-50 border-green-500' : 'bg-orange-100 border-orange-500') : 'bg-white border-gray-300 hover:bg-gray-50';
+        const text = checked ? (wasCurrent ? 'text-green-700 font-medium' : 'text-orange-800 font-medium') : 'text-gray-800';
+        const badge = checked
+            ? (wasCurrent
+                ? '<span class="ml-auto shrink-0 text-sm bg-green-600 text-white px-2 py-0.5 rounded">✓ 目前答案</span>'
+                : '<span class="ml-auto shrink-0 text-sm bg-orange-600 text-white px-2 py-0.5 rounded">✓ 也算對</span>')
+            : (wasCurrent && !isGivePoints
+                ? '<span class="ml-auto shrink-0 text-sm bg-gray-500 text-white px-2 py-0.5 rounded">改為不算對</span>'
+                : '');
+
+        const optionBtn = document.createElement('button');
+        optionBtn.type = 'button';
+        optionBtn.className = `w-full p-3 text-left rounded-lg border-2 transition-all duration-200 ${box}`;
+        optionBtn.setAttribute('aria-pressed', String(checked));
+        optionBtn.dataset.optionNumber = optionNumber;
+        optionBtn.innerHTML = `
+            <div class="flex items-center gap-3">
+                <span class="text-xl shrink-0">${checked ? '☑' : '☐'}</span>
+                <span class="font-bold text-lg ${text}">${optionNumber}.</span>
+                <span class="${text}">${option}</span>
+                ${badge}
+            </div>
+        `;
+        optionBtn.addEventListener('click', () => selectNewAnswer(optionNumber));
+        container.appendChild(optionBtn);
+    });
+
+    const giveBtn = document.getElementById('give-points-btn');
+    giveBtn.className = `w-full p-3 text-left rounded-lg border-2 bg-gradient-to-r transition-all duration-200 mt-2 ${isGivePoints
+        ? 'from-yellow-200 to-amber-200 border-yellow-600'
+        : 'from-yellow-50 to-amber-50 border-yellow-400 hover:bg-yellow-100'}`;
+    giveBtn.setAttribute('aria-pressed', String(isGivePoints));
+    giveBtn.innerHTML = `
+        <div class="flex items-center gap-3">
+            <span class="font-bold text-lg text-yellow-700">🎁</span>
+            <span class="text-yellow-800 ${isGivePoints ? 'font-bold' : 'font-medium'}">${isGivePoints ? '✓ ' : ''}送分題（全班學生獲得該題滿分）</span>
+        </div>
+    `;
+
+    // 沒有勾選、或和目前相同時，不能按確認
+    const pending = getPendingAnswerKey();
+    document.getElementById('confirm-edit-answer-btn').disabled = pending === null || isSameReadingAnswer(pending, currentKey);
+}
+
 /**
- * 🚀 NEW: 選擇新答案
+ * 🚀 NEW: 勾選／取消勾選一個答案
  * @param {number} optionNumber - 選項編號（1-4）
  */
 function selectNewAnswer(optionNumber) {
-    selectedNewAnswer = optionNumber;
-    isGivePoints = false;
-
-    // 更新所有選項按鈕的樣式
-    const optionsContainer = document.getElementById('edit-answer-options-container');
-    const allBtns = optionsContainer.querySelectorAll('button');
-
-    allBtns.forEach(btn => {
-        const btnOptionNumber = parseInt(btn.dataset.optionNumber);
-        const isCurrentAnswer = btnOptionNumber === readingComprehensionData.questions[currentEditingQuestionIndex].correctAnswer;
-        const isSelected = btnOptionNumber === optionNumber;
-
-        if (isSelected) {
-            btn.className = 'w-full p-3 text-left rounded-lg border-2 bg-orange-100 border-orange-500 transition-all duration-200';
-            btn.querySelector('div').innerHTML = `
-                <div class="flex items-center gap-3">
-                    <span class="font-bold text-lg text-orange-600">${btnOptionNumber}.</span>
-                    <span class="text-orange-800 font-medium">${readingComprehensionData.questions[currentEditingQuestionIndex].options[btnOptionNumber - 1]}</span>
-                    <span class="ml-auto text-sm bg-orange-600 text-white px-2 py-0.5 rounded">✓ 新答案</span>
-                </div>
-            `;
-        } else if (isCurrentAnswer) {
-            btn.className = 'w-full p-3 text-left rounded-lg border-2 bg-green-50 border-green-400 hover:bg-green-100 transition-all duration-200';
-        } else {
-            btn.className = 'w-full p-3 text-left rounded-lg border-2 bg-white border-gray-300 hover:bg-gray-50 hover:border-gray-400 transition-all duration-200';
-        }
-    });
-
-    // 重置送分按鈕樣式
-    document.getElementById('give-points-btn').className = 'w-full p-3 text-left rounded-lg border-2 bg-gradient-to-r from-yellow-50 to-amber-50 border-yellow-400 hover:bg-yellow-100 transition-all duration-200 mt-2';
-
-    // 啟用確認按鈕
-    document.getElementById('confirm-edit-answer-btn').disabled = false;
+    if (isGivePoints) {
+        isGivePoints = false;
+        selectedNewAnswers = new Set();
+    }
+    if (!selectedNewAnswers.delete(optionNumber)) selectedNewAnswers.add(optionNumber);
+    renderEditAnswerChoices();
 }
 
 /**
  * 🚀 NEW: 選擇送分
  */
 function selectGivePoints() {
-    selectedNewAnswer = null;
     isGivePoints = true;
-
-    // 重置所有選項按鈕
-    const optionsContainer = document.getElementById('edit-answer-options-container');
-    const allBtns = optionsContainer.querySelectorAll('button');
-    const question = readingComprehensionData.questions[currentEditingQuestionIndex];
-
-    allBtns.forEach(btn => {
-        const btnOptionNumber = parseInt(btn.dataset.optionNumber);
-        const isCurrentAnswer = btnOptionNumber === question.correctAnswer;
-        btn.className = `w-full p-3 text-left rounded-lg border-2 transition-all duration-200 ${isCurrentAnswer
-            ? 'bg-green-50 border-green-400 hover:bg-green-100'
-            : 'bg-white border-gray-300 hover:bg-gray-50 hover:border-gray-400'
-            }`;
-    });
-
-    // 更新送分按鈕樣式
-    document.getElementById('give-points-btn').className = 'w-full p-3 text-left rounded-lg border-2 bg-gradient-to-r from-yellow-200 to-amber-200 border-yellow-600 transition-all duration-200 mt-2';
-    document.getElementById('give-points-btn').innerHTML = `
-        <div class="flex items-center gap-3">
-            <span class="font-bold text-lg text-yellow-700">🎁</span>
-            <span class="text-yellow-800 font-bold">✓ 送分題（全班學生獲得該題滿分）</span>
-        </div>
-    `;
-
-    // 啟用確認按鈕
-    document.getElementById('confirm-edit-answer-btn').disabled = false;
+    selectedNewAnswers = new Set();
+    renderEditAnswerChoices();
 }
 
 /**
@@ -22395,21 +22393,21 @@ function selectGivePoints() {
 function hideEditAnswerDialog() {
     document.getElementById('edit-reading-answer-modal').classList.add('hidden');
     currentEditingQuestionIndex = null;
-    selectedNewAnswer = null;
+    selectedNewAnswers = new Set();
 }
 
 /**
  * 🚀 NEW: 確認修改答案並自動重新評分
  */
 async function confirmEditAnswer() {
-    if (currentEditingQuestionIndex === null || (!selectedNewAnswer && !isGivePoints)) {
-        showMessage('請選擇新的答案或送分', 'error');
+    const newAnswer = getPendingAnswerKey();
+    if (currentEditingQuestionIndex === null || newAnswer === null) {
+        showMessage('請至少勾選一個答案，或選送分', 'error');
         return;
     }
 
     const questionIndex = currentEditingQuestionIndex;
-    const oldAnswer = readingComprehensionData.questions[questionIndex].correctAnswer;
-    const newAnswer = isGivePoints ? 0 : selectedNewAnswer;
+    const oldAnswer = readingAnswerKey(readingComprehensionData.questions[questionIndex]);
 
     // 🚀 NEW: 計算修改前的影響範圍（會影響多少學生）
     const studentsCollectionRef = collection(db, 'artifacts', baseAppId, 'public', 'data', 'classrooms', classroomCode, 'studentResponses');
@@ -22437,7 +22435,7 @@ async function confirmEditAnswer() {
     showMessage(affectRangeMsg, 'info');
 
     // 🚀 FIX: 如果答案沒有改變，直接返回
-    if (!isGivePoints && newAnswer === oldAnswer) {
+    if (isSameReadingAnswer(newAnswer, oldAnswer)) {
         showMessage('新答案與原答案相同，無需修改', 'info');
         hideEditAnswerDialog();
         return;
@@ -22454,7 +22452,7 @@ async function confirmEditAnswer() {
         console.log(`[confirmEditAnswer] Updating question ${questionIndex + 1} answer from ${oldAnswer} to ${newAnswer}`);
 
         // 更新本地數據
-        readingComprehensionData.questions[questionIndex].correctAnswer = newAnswer;
+        setReadingAnswer(readingComprehensionData.questions[questionIndex], newAnswer);
 
         // 更新 Firestore
         const controlRef = doc(db, 'artifacts', baseAppId, 'public', 'data', 'classrooms', classroomCode, 'settings', 'control');
@@ -22475,6 +22473,7 @@ async function confirmEditAnswer() {
         let updatedCount = 0;
         const questions = readingComprehensionData.questions;
         const postModificationScoreSnapshot = {}; // 記錄修改後的成績變化
+        const scoreUpdateToken = Date.now(); // 🆕 [v4.10.0]
 
         /**
          * Helper function: 判斷學生提交是否為閱讀測驗，並解析答案
@@ -22596,7 +22595,7 @@ async function confirmEditAnswer() {
                 for (let index = 0; index < validAnswerCount; index++) {
                     const ans = studentAnswers[index];
                     // 🚀 FIX: 支援送分題（correctAnswer === 0 時無條件算為正確）
-                    if (questions[index] && ((questions[index].correctAnswer === 0) || (ans === questions[index].correctAnswer))) {
+                    if (questions[index] && isReadingAnswerCorrect(readingAnswerKey(questions[index]), ans)) {
                         correctCount++;
                     }
                 }
@@ -22621,7 +22620,9 @@ async function confirmEditAnswer() {
                 batch.update(studentDocRef, {
                     baseScore: baseScore,
                     totalScore: totalScore,
-                    lastScoreUpdate: new Date() // 記錄更新時間
+                    lastScoreUpdate: new Date(), // 記錄更新時間
+                    // 🆕 [v4.10.0] 只有分數變動的人加版本戳：各端排行榜改用這裡算好的分數
+                    ...(totalScore !== studentData.totalScore || baseScore !== studentData.baseScore ? { scoreUpdateToken } : {})
                 });
 
                 // 🚀 NEW: 記錄成績變化（用於撤銷功能）
@@ -22703,7 +22704,7 @@ async function confirmEditAnswer() {
         showMessage('修改答案失敗：' + error.message, 'error');
 
         // 恢復原答案
-        readingComprehensionData.questions[questionIndex].correctAnswer = oldAnswer;
+        setReadingAnswer(readingComprehensionData.questions[questionIndex], oldAnswer);
     } finally {
         // 恢復按鈕狀態
         confirmBtn.disabled = false;
@@ -22730,7 +22731,7 @@ function viewModificationHistory() {
         const time = new Date(record.timestamp).toLocaleString('zh-TW');
         const change = record.isGivePoints ?
             `第 ${record.questionIndex + 1} 題設為送分題` :
-            `第 ${record.questionIndex + 1} 題答案：${record.oldAnswer} → ${record.newAnswer}`;
+            `第 ${record.questionIndex + 1} 題答案：${formatReadingAnswer(record.oldAnswer)} → ${formatReadingAnswer(record.newAnswer)}`;
 
         historyHtml += `
             <div style="background: white; border-left: 4px solid #3b82f6; padding: 10px; margin-bottom: 10px; border-radius: 4px;">
@@ -22793,7 +22794,7 @@ async function undoLastModification() {
         console.log('[undoLastModification] Undoing modification:', lastRecord);
 
         // 🚀 STEP 1: 恢復舊答案
-        readingComprehensionData.questions[lastRecord.questionIndex].correctAnswer = lastRecord.oldAnswer;
+        setReadingAnswer(readingComprehensionData.questions[lastRecord.questionIndex], lastRecord.oldAnswer);
 
         // 🚀 STEP 2: 更新 Firestore
         const controlRef = doc(db, 'artifacts', baseAppId, 'public', 'data', 'classrooms', classroomCode, 'settings', 'control');
@@ -23068,7 +23069,7 @@ async function saveReadingQuestionBank() {
                     for (let index = 0; index < validAnswerCount; index++) {
                         const ans = parsedAnswers[index];
                         // ✅ 送分題無條件計為正確
-                        if (validQuestions[index] && ((validQuestions[index].correctAnswer === 0) || (ans === validQuestions[index].correctAnswer))) {
+                        if (validQuestions[index] && isReadingAnswerCorrect(readingAnswerKey(validQuestions[index]), ans)) {
                             correctCount++;
                         }
                     }
@@ -23247,7 +23248,7 @@ async function rescoreAllStudents() {
 
                 for (let index = 0; index < validAnswerCount; index++) {
                     const ans = parsedAnswers[index];
-                    if (questions[index] && ((questions[index].correctAnswer === 0) || (ans === questions[index].correctAnswer))) {
+                    if (questions[index] && isReadingAnswerCorrect(readingAnswerKey(questions[index]), ans)) {
                         correctCount++;
                     }
                 }

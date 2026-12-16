@@ -1,4 +1,5 @@
 // 🆕 [V4.7.19] 閱讀測驗全班即時排名與學生本人加分查詢（純邏輯模組，供學生端與單元測試共用）
+import { isReadingAnswerCorrect } from './reading-answer.mjs';
 
 /**
  * 計算所有已交卷學生的閱讀測驗完整排名。
@@ -6,7 +7,7 @@
  *
  * @param {Array<Object>} studentsData - Firestore studentResponses 陣列
  * @param {Array<Object>} questions - 閱讀測驗題目陣列
- * @param {Array<number>|null} answerKey - 正解陣列（學生端 SEC-1 找不到時可為 null）
+ * @param {Array<number|number[]>|null} answerKey - 正解鍵陣列（學生端 SEC-1 找不到時可為 null）
  * @returns {Array<Object>} 附帶 1-based rank 的排序陣列
  */
 export function computeReadingRankings(studentsData, questions, answerKey) {
@@ -58,7 +59,7 @@ export function computeReadingRankings(studentsData, questions, answerKey) {
             correctCount = 0;
             const key = answerKey || [];
             studentAnswers.forEach((ans, index) => {
-                if (index < questions.length && ((key[index] === 0) || (key[index] !== undefined && ans === key[index]))) {
+                if (index < questions.length && isReadingAnswerCorrect(key[index], ans)) {
                     correctCount++;
                 }
             });
