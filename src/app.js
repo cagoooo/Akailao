@@ -21440,6 +21440,7 @@ async function generatePIRLSQuestions(opts) {
     const sourceText = typeof extOpts.sourceText === 'string' ? extOpts.sourceText.trim() : '';
     const sourceMode = extOpts.sourceMode === 'rewrite' ? 'rewrite' : 'original';
     const sourceTitle = typeof extOpts.sourceTitle === 'string' ? extOpts.sourceTitle.trim() : '';
+    const isVideoSource = extOpts.sourceKind === 'youtube'; // 🆕 [V4.11.0] 來源是 YouTube 影片字幕
 
     // 🚀 UX: 檢查 API KEY 是否已設定
     if (!checkAPIKey()) return;
@@ -21593,15 +21594,18 @@ ${READING_GUIDE_PROMPT}
 - 禁止用全形逗號（，）分隔欄位`;
         } else if (rewriteSource) {
             // 🆕 NEW [V4.3.0]: 擴充套件「改寫成適齡短文」— 參考分頁內容改寫文本後再出題
-            prompt = `你是一位專業的國小閱讀理解老師。下方是老師從網頁擷取的參考資料，請依照下列步驟完成任務：
+            prompt = `你是一位專業的國小閱讀理解老師。下方是老師從${isVideoSource ? 'YouTube 影片擷取的字幕逐字稿' : '網頁擷取的參考資料'}，請依照下列步驟完成任務：
 
 【步驟 1：改寫成閱讀文本】
 - 根據參考資料的重點，改寫並擴寫成一篇適合學生閱讀、結構完整（開頭、主體、結尾）的文章。
 ${buildLengthRule(grade)}
 - 用字遣詞、句子長度要符合學生程度；保留重要事實與數據。
 - 篇幅不足時，用背景知識的說明、原因與影響、生活實例、不同角度的思考來擴寫；但不可捏造參考資料沒有的具體事實（日期、數字、人名、機構、活動規則、引述）。
-- 忽略網頁中的選單、廣告、留言、版權宣告等雜訊。
-${sourceTitle ? `- 參考資料標題：${sourceTitle}\n` : ''}
+${isVideoSource
+    ? `- 這是影片字幕的逐字稿：口語、沒有標點、可能有同音錯字或斷句不順，請依上下文修正；多位說話者（例如「阿凱老師：」「小黑：」）請整理成通順的敘述文章，不要照抄對話格式或「影片中說」這類字眼。
+- 只能根據字幕內容寫，字幕沒有提到的畫面、動作與情節不可自行想像。
+`
+    : '- 忽略網頁中的選單、廣告、留言、版權宣告等雜訊。\n'}${sourceTitle ? `- ${isVideoSource ? '影片標題' : '參考資料標題'}：${sourceTitle}\n` : ''}
 【步驟 2：依 PIRLS 四層次出剛好 10 題選擇題】
 - 層次1（直接提取資訊）：3題
 - 層次2（直接推論）：3題
@@ -21932,7 +21936,12 @@ const ExtensionBridge = (() => {
             document.getElementById('reading-text-textarea').value = text;
             return;
         }
-        await generatePIRLSQuestions({ sourceText: text, sourceMode: mode, sourceTitle: String(p.title || '').slice(0, 120) });
+        await generatePIRLSQuestions({
+            sourceText: text,
+            sourceMode: mode,
+            sourceTitle: String(p.title || '').slice(0, 120),
+            sourceKind: p.kind === 'youtube' ? 'youtube' : '' // 🆕 [V4.11.0] 影片字幕逐字稿
+        });
         assertQuestionsGenerated();
     }
 

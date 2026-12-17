@@ -1,5 +1,5 @@
 // 剛好學擴充套件：背景服務（右鍵選單、開啟側邊欄）
-import { extractPageContent } from './extract.js';
+import { readTabContent } from './read-tab.js';
 
 const MENU = {
   readingSelection: 'akailao-reading-selection',
@@ -30,9 +30,9 @@ async function queueAction(action) {
   await chrome.storage.session.set({ pendingAction: { ...action, ts: Date.now() } });
 }
 
-async function readPage(tabId) {
-  const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: extractPageContent });
-  return res?.result;
+// 一般網頁讀文章、YouTube 影片頁讀字幕（細節見 read-tab.js）
+function readPage(tab) {
+  return readTabContent(tab);
 }
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
@@ -45,7 +45,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
       if (info.menuItemId === MENU.readingSelection || info.menuItemId === MENU.readingPage) {
         let content = null;
         try {
-          content = await readPage(tab.id);
+          content = await readPage(tab);
         } catch (e) {
           // 無法注入的頁面（例如 PDF）：選取文字仍可用右鍵選單提供的內容
           if (!info.selectionText) throw e;

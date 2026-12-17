@@ -1,6 +1,7 @@
 // 剛好學擴充套件：側邊欄
 // 下方 iframe 載入正式的剛好學網站；上方工具列負責「讀分頁 → 用 postMessage 交給剛好學」。
-import { extractPageContent } from './extract.js';
+import { readTabContent } from './read-tab.js';
+import { isYouTubeVideoUrl } from './youtube.js';
 
 const DEFAULT_APP_URL = 'https://cagoooo.github.io/Akailao/';
 const ALL_SITES = { origins: ['<all_urls>'] };
@@ -198,9 +199,11 @@ window.addEventListener('message', (event) => {
 async function readActiveTab(granted) {
   const tab = await getActiveTab();
   if (!tab || tab.id === undefined) throw new Error('找不到目前的分頁。');
+  if (granted && isYouTubeVideoUrl(tab.url)) {
+    setStatus('🎬 偵測到 YouTube 影片，正在讀取字幕（約 3～10 秒）…', 'info');
+  }
   try {
-    const [res] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: extractPageContent });
-    return res?.result || null;
+    return await readTabContent(tab);
   } catch (e) {
     throw new Error(granted
       ? '這個頁面不允許擴充套件讀取文字（例如 Chrome 內建頁面、PDF 或線上應用程式商店）。請改用「📸 截圖」出題。'
@@ -208,23 +211,43 @@ async function readActiveTab(granted) {
   }
 }
 
+// YouTube 影片讀不到字幕時，告訴老師原因與替代做法
+const YOUTUBE_FAIL_TIPS = {
+  'no-button': '🎬 這支影片沒有字幕（轉錄稿），讀不到影片內容。\n可以改用：① 反白影片簡介或章節文字再按一次　② 「📸 截圖」　③ 請影片上傳者在 YouTube 工作室補上字幕',
+  'not-ready': '🎬 影片頁面還在切換，請等一兩秒讓影片載入完成，再按一次。',
+  'empty': '🎬 轉錄稿面板打開了，但讀不到文字（可能 YouTube 剛改版）。\n請手動按影片下方的「顯示轉錄稿」，在面板裡選取字幕文字後再按一次大按鈕。'
+};
+
 function sendReading(content) {
+  if (content?.kind === 'youtube-none') {
+    setStatus(YOUTUBE_FAIL_TIPS[content.reason] || YOUTUBE_FAIL_TIPS.empty, 'err');
+    return;
+  }
   const text = (content?.text || '').trim();
   if (text.length < 30) {
     setStatus('這頁抓不到足夠的文字。請先在網頁上反白選取文章段落，或改用「📸 截圖」出題。', 'err');
     return;
   }
-  const source = content.kind === 'selection' ? '選取文字' : '整頁';
-  lastTip = (content.kind !== 'selection' && getMode() === 'original' && text.length > 3000)
-    ? `\n💡 整頁有 ${text.length} 字，對學生可能偏長；可改選「改寫成適齡短文」，或先反白選取想用的段落。`
-    : '';
-  setStatus(`📄 已擷取${source} ${text.length} 字，交給剛好學出題…`, 'info');
+  const isVideo = content.kind === 'youtube';
+  // 影片字幕是口語逐字稿（沒有標點、常有同音錯字），不適合直接給學生當文章讀：一律改寫成適齡短文再出題
+  const mode = isVideo ? 'rewrite' : getMode();
+  const source = { selection: '選取文字', youtube: '影片字幕' }[content.kind] || '整頁';
+  if (isVideo) {
+    lastTip = getMode() === 'original'
+      ? '\n💡 影片字幕是口語稿，已自動用「改寫成適齡短文」出題；題目是根據字幕內容，請確認和影片相符。'
+      : '\n💡 題目是根據影片字幕出的，請確認和影片內容相符。';
+  } else {
+    lastTip = (content.kind !== 'selection' && mode === 'original' && text.length > 3000)
+      ? `\n💡 整頁有 ${text.length} 字，對學生可能偏長；可改選「改寫成適齡短文」，或先反白選取想用的段落。`
+      : '';
+  }
+  setStatus(`${isVideo ? '🎬' : '📄'} 已擷取${source} ${text.length} 字，交給剛好學出題…`, 'info');
   sendToApp('reading-text', {
     text,
     title: content.title || '',
     url: content.url || '',
     kind: content.kind,
-    mode: getMode(),
+    mode,
     grade: gradeSel.value
   });
 }
