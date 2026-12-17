@@ -110,6 +110,12 @@ python -m http.server 8080 --bind 127.0.0.1
 - `notifyUsage`、`dailyUsageDigest` 等的正本在 `H:\Class\functions`（成功事件只留底給每日戰報，錯誤才即時推 Chat）。不要在這裡跑 `--only functions`，會蓋掉或刪掉班級小管家的函式（2026-11-19 曾因此每個學生登入都推一張 Chat 卡片）。
 - 部署規則與函式都要加 `--account cagooo@gmail.com`；函式探索逾時加 `FUNCTIONS_DISCOVERY_TIMEOUT=60`。
 
+### 2.6 Chrome 擴充套件送商店審查（`chrome-extension/`）
+- 商店 ID `ppkhnnjlbgjhdmellcikhlabhmhkehne`；改版流程：改 `chrome-extension/manifest.json` 版本 → 測試過關 → commit／push → `py -3 release/publish_extension.py --publish`（上傳草稿並送審，回 `PENDING_REVIEW` 即成功；`--dry-run` 只打包驗證）。
+- **測試過關後直接送審，不用再問**（2026-12-17 阿凱老師指示）。送審前先 `curl.exe` 查商店頁確認上一版已審完；還在待審查時上傳會回 400，要先到後台「取消審查」（見 skill `chrome-webstore-update-publish`）。
+- 服務帳戶金鑰與發布者編號放專案外：`C:\Users\smes\.config\chrome-webstore\`（`service-account.json`、`publisher_id.txt`），不可提交進 repo。
+- 商店頁「說明」文字只能在後台改，待審查期間欄位是鎖住的；`docs/chrome-store/listing.md` 只是草稿存檔。
+
 ### 3. Tailwind CSS 重建
 - **何時需要**：修改 `index.html` 或 `src/styles.css` 中的 Tailwind class 後
 - **指令**：
