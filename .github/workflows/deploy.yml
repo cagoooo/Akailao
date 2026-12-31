@@ -67,6 +67,8 @@ jobs:
           cp -r icons dist/icons 2>/dev/null || true
           cp manifest.json dist/manifest.json 2>/dev/null || true
           cp sw.js dist/sw.js 2>/dev/null || true
+          cp llms.txt dist/llms.txt 2>/dev/null || true
+          cp sitemap.xml dist/sitemap.xml 2>/dev/null || true
           cp extension-privacy.html dist/extension-privacy.html
           cp extension.html dist/extension.html
           cp -r extension-guide dist/extension-guide
