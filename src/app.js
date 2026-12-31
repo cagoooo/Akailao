@@ -1,4 +1,5 @@
 import { createSharedSignIn, retryAuthNetwork } from './auth-retry.mjs';
+import { createPopupSignInGuard } from './popup-signin-guard.mjs';
 // Import Firebase SDK functions.
 import { initializeApp, getApps } from "firebase/app";
 import { getAuth, signInAnonymously, signInWithCustomToken, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, signOut, updateCurrentUser } from "firebase/auth";
@@ -108,6 +109,13 @@ const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 let currentTeacherGoogleUser = null; // 當前登入的老師 Google 用戶物件
 let _teacherAuthInProgress = false;  // popup 期間避免 onAuthStateChanged 搶先跳頁
+// 🆕 [V4.11.1] 登入視窗還沒跳出來前又按一次，不再另開第二次登入（原因見 popup-signin-guard.mjs）
+const googlePopupGuard = createPopupSignInGuard();
+function isGooglePopupOpening() {
+    if (!googlePopupGuard.isOpening()) return false;
+    showMessage('Google 登入視窗準備中，請稍候…', 'info');
+    return true;
+}
 let _studentSwitchInProgress = false; // 🆕 [V4.6.1] 按「我是學生」時從老師帳號切回匿名，避免登入監聽把畫面跳回首頁
 
 // 🆕 [V4.9.0] 側邊欄關掉再打開：登入與教室的「還原狀態」＋「記住上次教室」。
@@ -675,11 +683,12 @@ async function signInTeacherForAi() {
         try { window.alert('您目前在 App 內建瀏覽器（LINE／FB 等）中，Google 基於安全政策禁止在此登入。\n\n請點右上／右下角「⋯」→ 選「用預設瀏覽器開啟」後再登入。'); } catch (e) { }
         return;
     }
+    if (isGooglePopupOpening()) return;
     const btn = document.querySelector('#ai-login-required-banner .ai-login-banner__btn');
     if (btn) btn.disabled = true;
     try {
         _teacherAuthInProgress = true;
-        const result = await signInWithPopup(auth, googleProvider);
+        const result = await googlePopupGuard.run(() => signInWithPopup(auth, googleProvider));
         currentTeacherGoogleUser = result.user;
         updateTeacherProfileUI();
         await loadTeacherProfile(result.user.uid);
@@ -12143,8 +12152,9 @@ function setupEventListeners() {
                 try { window.alert('您目前在 App 內建瀏覽器（LINE／FB 等）中，Google 基於安全政策禁止在此登入。\n\n請點右上／右下角「⋯」→ 選「用預設瀏覽器開啟」後再登入。'); } catch (e) { }
                 return;
             }
+            if (isGooglePopupOpening()) return;
             _teacherAuthInProgress = true;
-            const result = await signInWithPopup(auth, googleProvider);
+            const result = await googlePopupGuard.run(() => signInWithPopup(auth, googleProvider));
             _teacherAuthInProgress = false;
             currentTeacherGoogleUser = result.user;
             updateTeacherProfileUI();
