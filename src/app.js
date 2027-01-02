@@ -1,10 +1,17 @@
 import { createSharedSignIn, retryAuthNetwork } from './auth-retry.mjs';
 import { createPopupSignInGuard } from './popup-signin-guard.mjs';
+import {
+    GEMINI_DEFAULT_MODEL,
+    looksLikeApiKey,
+    normalizeAiSettings,
+    isOwnGeminiKeyReady,
+    fetchGeminiWithModelFallback,
+    buildPersonalKeyNoticeHtml,
+} from './ai-key-policy.mjs';
 // Import Firebase SDK functions.
 import { initializeApp, getApps } from "firebase/app";
 import { getAuth, signInAnonymously, signInWithCustomToken, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, signOut, updateCurrentUser } from "firebase/auth";
 import { getFirestore, doc, setDoc, onSnapshot, collection, deleteDoc, getDoc, getDocs, updateDoc, writeBatch, deleteField, query, where, serverTimestamp, initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from "firebase/firestore";
-import { getFunctions, httpsCallable } from "firebase/functions";
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "firebase/app-check"; // 🆕 [V4.7.6] App Check
 import { initUsageNotify, UsageNotify, noteBrowserStorageLost } from "./usage-notify.js";
 import { createClassroomClaims, maskName, formatInviteCode, normalizeInviteCode } from "./classroom-claims.js";
@@ -100,8 +107,6 @@ try {
     console.warn('[Firestore] 離線快取啟用失敗，改用一般模式:', e?.message);
     db = getFirestore(app);
 }
-const functions = getFunctions(app, 'asia-east1');
-const callGeminiFunction = httpsCallable(functions, 'callGemini');
 initUsageNotify(app);
 
 // 🆕 [V4.0.0] 老師 Google 帳號登入
@@ -466,84 +471,23 @@ const quizAiImageComposers = { tf: [], mc: [] };
 // 讓快速/備題兩個選項能依據當下按鈕轉接至正確流程
 let quizEntryTargetMode = null;
 
-// AI Settings Global Object
+// 🆕 [V4.12.0] 剛好學全面改為老師自備個人 Gemini API Key，不提供開發者共用／內建金鑰
 let aiSettings = {
-    aiSource: 'gemini-default', // 'gemini-default' or 'gemini-custom'
-    geminiApiKey: '', // Custom API key if 'gemini-custom' is selected
-    defaultGeminiApiKey: '' // Shared Gemini calls now go through Cloud Functions; no public bundled key.
+    aiSource: 'gemini-custom',
+    geminiApiKey: ''
 };
 
-const BUILTIN_KEY_MASK = '●●●●●●系統分流服務 (已內建)●●●●●●';
-
-/**
- * 🆕 NEW [v3.6.1]: 判斷目前 bundle 是否內建有效的 Gemini API Key
- * - 線上部署版本：inject.py 會把 (import.meta.env.VITE_GEMINI_API_KEY || '__GEMINI_API_KEY__') 替換成真實金鑰 → 回傳 true
- * - 透過 set.html 下載的教師版：下載時主動清空為 '' → 回傳 false
- * - 所有「以內建金鑰通過驗證」的邏輯都要先通過這個檢查
- */
-function hasValidBuiltinKey() {
-    const k = (aiSettings.defaultGeminiApiKey || '').trim();
-    return k.length >= 30 && k.startsWith('AIzaSy');
-}
-
-// 🆕 NEW [V4.5.1]: 共用 AI 改成每人每天 3 次（台北時間午夜重置；V4.5.10 由 5 次下修），與後端 callGemini 一致
-const AI_SHARED_RATE_LIMIT = {
-    maxCalls: 3,
-    storageKey: 'akailaoSharedAiDailyV2'
-};
-const AI_DAILY_QUOTA_MSG = `今天的 ${AI_SHARED_RATE_LIMIT.maxCalls} 次已用完，明天（台北時間午夜後）再來`;
-
-function sharedAiTodayKey() {
-    return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-}
-
-function readSharedAiUsedToday() {
-    try {
-        const saved = JSON.parse(localStorage.getItem(AI_SHARED_RATE_LIMIT.storageKey) || 'null');
-        return saved && saved.date === sharedAiTodayKey() ? Math.max(0, Number(saved.count) || 0) : 0;
-    } catch (err) {
-        return 0;
-    }
-}
-
-function writeSharedAiUsedToday(count) {
-    try {
-        localStorage.setItem(AI_SHARED_RATE_LIMIT.storageKey, JSON.stringify({ date: sharedAiTodayKey(), count }));
-    } catch (err) { /* 無痕模式等情況寫不進去也沒關係，後端才是真正的限制 */ }
-}
-
-// 後端回報的今日剩餘次數為準（換瀏覽器也一致）
-function syncSharedAiRemaining(remaining) {
-    if (typeof remaining !== 'number' || !Number.isFinite(remaining)) return;
-    writeSharedAiUsedToday(Math.max(0, AI_SHARED_RATE_LIMIT.maxCalls - remaining));
-}
-
-// 🆕 NEW [V4.3.4]: Chrome 擴充套件側邊欄（iframe 網址帶 ?from=chrome-extension）一律使用老師自己的 Gemini 金鑰，不走共用額度
+// 🆕 NEW [V4.3.4]: Chrome 擴充套件側邊欄（iframe 網址帶 ?from=chrome-extension）
 const IN_EXTENSION_PANEL = window.parent !== window
     && new URLSearchParams(window.location.search).get('from') === 'chrome-extension';
 
 function getActiveGeminiApiKey() {
-    return (aiSettings.aiSource === 'gemini-custom' && aiSettings.geminiApiKey)
-        ? aiSettings.geminiApiKey.trim()
-        : '';
+    return (aiSettings.geminiApiKey || '').trim();
 }
 
-function isUsingSharedGeminiKey() {
-    if (IN_EXTENSION_PANEL) return false;
-    return aiSettings.aiSource !== 'gemini-custom';
-}
-
-// 擴充套件模式下：老師是否已設定自己的金鑰
+// 老師是否已設定自己的個人 Gemini 金鑰
 function hasOwnGeminiKey() {
-    const key = getActiveGeminiApiKey();
-    return looksLikeApiKey(key);
-}
-
-// 🆕 [V4.3.1] gemini-2.5 系列已不開放給新申請的金鑰，預設改用 3.1 flash-lite
-const GEMINI_DEFAULT_MODEL = 'gemini-3.1-flash-lite';
-
-function getGeminiApiUrl(apiKey, model = GEMINI_DEFAULT_MODEL) {
-    return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    return isOwnGeminiKeyReady(aiSettings);
 }
 
 // 🆕 NEW [v4.7.9]: 依 Google 回傳的原因（ErrorInfo.reason 與訊息）判斷自備金鑰失敗的真正原因。
@@ -611,16 +555,6 @@ function diagnoseGeminiKeyError(status, body, apiKey = '') {
     return { title, advice, googleMsg, code };
 }
 
-// 🆕 [V4.4.1] Google 金鑰格式已多樣化，不一定是 AIza 開頭：只擋掉明顯不是金鑰的輸入（空白、太短、含空格），
-//   真正能不能用交給「測試 API Key」實際呼叫 Google 判斷
-function looksLikeApiKey(key) {
-    return typeof key === 'string' && key.length >= 20 && !/\s/.test(key) && key !== BUILTIN_KEY_MASK;
-}
-
-// ===== 🆕 NEW [V4.5.0]: 共用 AI（系統內建金鑰，走 callGemini）只給 Google 登入的老師使用 =====
-// 學生是匿名登入、不會用到 AI；老師用自己的 Gemini 金鑰（直連 Google）不受影響。
-const AI_LOGIN_REQUIRED_MSG = 'AI 功能需要老師用 Google 帳號登入';
-
 function isGoogleTeacherSignedIn(u = auth.currentUser) {
     return !!u && !u.isAnonymous && Array.isArray(u.providerData)
         && u.providerData.some(p => p && p.providerId === 'google.com');
@@ -651,122 +585,13 @@ function waitForGoogleTeacherAfterPopupClose(timeoutMs = 5000) {
     });
 }
 
-function hideAiLoginRequired() {
-    document.getElementById('ai-login-required-banner')?.classList.add('hidden');
-}
-
-function showAiLoginRequired() {
-    let banner = document.getElementById('ai-login-required-banner');
-    if (!banner) {
-        banner = document.createElement('div');
-        banner.id = 'ai-login-required-banner';
-        banner.className = 'ai-login-banner hidden';
-        banner.setAttribute('role', 'alertdialog');
-        banner.setAttribute('aria-live', 'assertive');
-        banner.innerHTML = `
-            <button type="button" class="ai-login-banner__close" aria-label="關閉">✕</button>
-            <div class="ai-login-banner__title">🔒 ${AI_LOGIN_REQUIRED_MSG}</div>
-            <p class="ai-login-banner__text">為了保護共用 AI 額度，AI 出題、AI 文字雲分析等功能只開放給用 Google 帳號登入的老師。學生不需要登入，課堂互動照常進行。</p>
-            <button type="button" class="ai-login-banner__btn"><i class="fab fa-google"></i> 用 Google 帳號登入</button>`;
-        banner.querySelector('.ai-login-banner__close').addEventListener('click', hideAiLoginRequired);
-        banner.querySelector('.ai-login-banner__btn').addEventListener('click', signInTeacherForAi);
-        document.body.appendChild(banner);
-    }
-    banner.classList.remove('hidden');
-}
-
-// 沿用老師入口的 Google 登入（同一個 googleProvider / signInWithPopup）
-async function signInTeacherForAi() {
-    // App 內建瀏覽器（LINE／FB 等）：Google 禁止在此登入（403 disallowed_useragent）。
-    // 頁首防護會自動跳轉／引導；使用者按「先不登入，繼續瀏覽」後又按登入時，在這裡再提醒一次，不開登入視窗。
-    if (/FBAN|FBAV|FB_IAB|Instagram|Messenger|MicroMessenger|KAKAOTALK|\bLine\//i.test(navigator.userAgent || '')) {
-        try { window.alert('您目前在 App 內建瀏覽器（LINE／FB 等）中，Google 基於安全政策禁止在此登入。\n\n請點右上／右下角「⋯」→ 選「用預設瀏覽器開啟」後再登入。'); } catch (e) { }
-        return;
-    }
-    if (isGooglePopupOpening()) return;
-    const btn = document.querySelector('#ai-login-required-banner .ai-login-banner__btn');
-    if (btn) btn.disabled = true;
-    try {
-        _teacherAuthInProgress = true;
-        const result = await googlePopupGuard.run(() => signInWithPopup(auth, googleProvider));
-        currentTeacherGoogleUser = result.user;
-        updateTeacherProfileUI();
-        await loadTeacherProfile(result.user.uid);
-        hideAiLoginRequired();
-        showMessage('✅ 已用 Google 帳號登入，可以使用 AI 功能了，請再按一次 AI 按鈕。', 'success', 6000);
-    } catch (error) {
-        if (error.code === 'auth/popup-closed-by-user') {
-            try {
-                const recoveredUser = await waitForGoogleTeacherAfterPopupClose();
-                if (recoveredUser) {
-                    currentTeacherGoogleUser = recoveredUser;
-                    updateTeacherProfileUI();
-                    await loadTeacherProfile(recoveredUser.uid);
-                    hideAiLoginRequired();
-                    showMessage('✅ 已用 Google 帳號登入，可以使用 AI 功能了，請再按一次 AI 按鈕。', 'success', 6000);
-                }
-            } catch (recoveryError) {
-                console.error('[AI] Google 登入後載入教師資料失敗:', recoveryError);
-                showMessage(`Google 已登入，但教師資料載入失敗：${recoveryError.message}`, 'error', 8000);
-            }
-            return;
-        }
-        if (error.code !== 'auth/popup-closed-by-user' && error.code !== 'auth/cancelled-popup-request') {
-            console.error('[AI] Google 登入失敗:', error);
-            showMessage(`Google 登入失敗：${error.message}`, 'error', 8000);
-        }
-    } finally {
-        _teacherAuthInProgress = false;
-        if (btn) btn.disabled = false;
-    }
-}
-
-function aiLoginRequiredError() {
-    const err = new Error(`🔒 ${AI_LOGIN_REQUIRED_MSG}，請按畫面上的「用 Google 帳號登入」後再試一次。`);
-    err.code = 'functions/unauthenticated';
-    return err;
-}
-
-// 共用金鑰的每次 AI 使用改由後端 callGemini 直接發 Chat 通知（唯一來源，不會重複）；
-// 前端只回報「老師自己的金鑰」這條直連 Google、後端看不到的路徑。
+// 回報「老師自己的個人金鑰」AI 使用事件（不含任何金鑰內容）
 function reportCustomKeyAiUsage(feature, label, details, classroom) {
-    if (isUsingSharedGeminiKey()) return;
     UsageNotify.aiApi(feature, label, Object.assign({}, details || {}, { keyType: 'gemini-custom' }), classroom);
 }
 
-function reserveSharedAiCall(featureLabel = 'AI 出題') {
-    if (!isUsingSharedGeminiKey()) return true;
-
-    // 🆕 [V4.5.0] 不是 Google 登入的老師 → 不送出，直接提示登入（也不扣本機額度）
-    if (!isGoogleTeacherSignedIn()) {
-        showAiLoginRequired();
-        showMessage(`🔒 ${AI_LOGIN_REQUIRED_MSG}`, 'warning', 6000);
-        return false;
-    }
-
-    const usedToday = readSharedAiUsedToday();
-    if (usedToday >= AI_SHARED_RATE_LIMIT.maxCalls) {
-        renderSharedAiQuotaNotes();
-        showAiQuotaUsedUpNotice(); // 🆕 [V4.7.17] 以前是 10 秒就消失的黃色文字，擴充套件也點不了
-        return false;
-    }
-
-    writeSharedAiUsedToday(usedToday + 1);
-    renderSharedAiQuotaNotes();
-
-    const remaining = AI_SHARED_RATE_LIMIT.maxCalls - (usedToday + 1);
-    const noticeType = remaining <= 1 ? 'warning' : 'info';
-    // 🆕 [V4.7.17] 今天最後一次：先預告之後可以改用擴充套件
-    const lastHint = remaining <= 0 ? '這是今天最後一次；之後歡迎改用剛好學 Chrome 擴充套件，用自己的免費額度繼續出題～' : `今天還可使用 ${remaining} 次。`;
-    showMessage(`共用 AI 每人每天 ${AI_SHARED_RATE_LIMIT.maxCalls} 次（台北時間午夜重置）：${featureLabel}送出後${lastHint}`, noticeType, remaining <= 0 ? 9000 : 6000);
-    return true;
-}
-
-// ===== 🆕 [V4.7.2] 共用 AI 每天 3 次：固定顯示在「AI 設定」與各 AI 按鈕下方 =====
-// 以前只有按下 AI 按鈕時跳一下會消失的提示，老師不知道有每天 3 次的限制。
-// 剩餘次數讀後端記帳文件 rateLimits/user_<uid>_<台北日期>（規則只准讀自己的），讀不到才用本機紀錄。
-const SHARED_AI_EXTENSION_URL = 'https://chromewebstore.google.com/detail/ppkhnnjlbgjhdmellcikhlabhmhkehne'; // 🆕 [V4.8.9] 擴充套件已上架 Chrome 商店，直接連到商店頁（以前是教學頁）
-const SHARED_AI_NOTE_ANCHORS = [
+// ===== 🆕 [V4.12.0] 個人 Gemini API Key 提示（固定顯示在各 AI 按鈕下方與設定視窗） =====
+const PERSONAL_AI_NOTE_ANCHORS = [
     { id: 'ai-generate-reading-btn', where: 'self' },
     { id: 'ai-generate-mc-btn', where: 'self' },
     { id: 'ai-generate-seq-btn', where: 'self' },
@@ -776,66 +601,10 @@ const SHARED_AI_NOTE_ANCHORS = [
     { id: 'api-key-guide-ext-note', where: 'self', guide: true },
 ];
 
-function sharedAiQuotaNoteHtml(forGuide) {
-    const max = AI_SHARED_RATE_LIMIT.maxCalls;
-    if (!isUsingSharedGeminiKey()) {
-        return forGuide ? `✅ 目前使用<strong>你自己的金鑰</strong>，不受每天 ${max} 次的限制。` : '';
-    }
-    const ext = `<a href="${SHARED_AI_EXTENSION_URL}" target="_blank" rel="noopener noreferrer">剛好學 Chrome 擴充套件</a>`;
-    if (!isGoogleTeacherSignedIn()) {
-        return `🔋 共用 AI 額度：老師用 Google 帳號登入後，<strong>每個帳號每天 ${max} 次</strong>（台北時間午夜重置）。`;
-    }
-    const left = Math.max(0, max - readSharedAiUsedToday());
-    if (left <= 0) {
-        return `⛔ 今天的 ${max} 次共用額度已用完。歡迎下載${ext}，用自己的個人免費額度繼續生成題目～（或明天台北時間午夜後再來）`;
-    }
-    const tail = forGuide
-        ? `想不受次數限制，可以在下方貼上自己的免費金鑰，或改用${ext}。`
-        : '';
-    return `🔋 共用 AI 額度：<strong>每個帳號每天 ${max} 次</strong>（台北時間午夜重置），今天還可以用 <strong>${left}</strong> 次。${tail}`;
-}
-
-// 🆕 [V4.7.17] 共用 AI 今天的次數用完：跳出提示卡，邀請老師下載 Chrome 擴充套件，用自己的免費額度繼續出題。
-//     不用共用的訊息框（#message-box）：呼叫端接著顯示錯誤時會把它蓋掉，前一則訊息的計時器也會提早關掉它。
-function showAiQuotaUsedUpNotice() {
-    if (IN_EXTENSION_PANEL) return; // 擴充套件裡用的是老師自己的金鑰，不會用完共用額度
-    const max = AI_SHARED_RATE_LIMIT.maxCalls;
-    let box = document.getElementById('ai-quota-used-up');
-    if (!box) {
-        box = document.createElement('div');
-        box.id = 'ai-quota-used-up';
-        box.className = 'aqu-overlay hidden';
-        box.setAttribute('role', 'dialog');
-        box.setAttribute('aria-modal', 'true');
-        box.setAttribute('aria-labelledby', 'aqu-title');
-        box.innerHTML = `
-            <div class="aqu-card">
-                <button type="button" class="aqu-close" aria-label="關閉">✕</button>
-                <div class="aqu-icon" aria-hidden="true">🧩</div>
-                <h3 id="aqu-title">今天的 ${max} 次共用 AI 額度用完了</h3>
-                <p>歡迎下載<strong>剛好學 Chrome 擴充套件</strong>，用您自己的個人免費 Gemini 額度生成題目，<strong>不受每天 ${max} 次的限制</strong>～</p>
-                <p class="aqu-tip">💡 申請免費金鑰請用<strong>個人 Gmail</strong>，不要用學校信箱（學校帳號沒有免費額度）</p>
-                <div class="aqu-actions">
-                    <a class="aqu-download" href="${SHARED_AI_EXTENSION_URL}" target="_blank" rel="noopener noreferrer">🧩 到商店安裝擴充套件</a>
-                    <button type="button" class="aqu-key">🔑 在網站貼上自己的金鑰</button>
-                </div>
-                <p class="aqu-later">或明天（台北時間午夜後）再回來使用共用額度</p>
-            </div>`;
-        const hide = () => box.classList.add('hidden');
-        box.querySelector('.aqu-close').addEventListener('click', hide);
-        box.querySelector('.aqu-download').addEventListener('click', hide);
-        box.querySelector('.aqu-key').addEventListener('click', () => { hide(); showApiKeyGuide(); });
-        box.addEventListener('click', (e) => { if (e.target === box) hide(); });
-        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hide(); });
-        document.body.appendChild(box);
-    }
-    box.classList.remove('hidden');
-    try { box.querySelector('.aqu-download').focus({ preventScroll: true }); } catch (e) {}
-}
-
-function renderSharedAiQuotaNotes() {
+function renderPersonalAiKeyNotes() {
     try {
-        SHARED_AI_NOTE_ANCHORS.forEach(({ id, where, guide }) => {
+        const hasKey = hasOwnGeminiKey();
+        PERSONAL_AI_NOTE_ANCHORS.forEach(({ id, where, guide }) => {
             const anchor = document.getElementById(id);
             if (!anchor) return;
             const ref = where === 'parent' ? anchor.parentElement : anchor;
@@ -848,133 +617,39 @@ function renderSharedAiQuotaNotes() {
                 note.setAttribute('aria-live', 'polite');
                 ref.insertAdjacentElement('afterend', note);
             }
-            const html = IN_EXTENSION_PANEL ? '' : sharedAiQuotaNoteHtml(!!guide);
+            const html = buildPersonalKeyNoticeHtml({
+                hasKey,
+                forGuide: !!guide,
+                inExtension: IN_EXTENSION_PANEL,
+            });
             note.innerHTML = html;
             note.classList.toggle('hidden', !html);
-            const used = isUsingSharedGeminiKey() && isGoogleTeacherSignedIn()
-                && readSharedAiUsedToday() >= AI_SHARED_RATE_LIMIT.maxCalls;
-            note.classList.toggle('is-empty', used);
+            note.classList.toggle('is-unset', !hasKey);
+            note.classList.toggle('is-ready', hasKey);
+            const inlineBtn = note.querySelector('.ai-key-inline-btn');
+            if (inlineBtn) {
+                inlineBtn.addEventListener('click', () => showApiKeyGuide());
+            }
         });
-    } catch (e) { console.warn('[SharedAI] 額度提示顯示失敗', e); }
+    } catch (e) { console.warn('[PersonalAI] 金鑰提示顯示失敗', e); }
 }
 
-let _sharedAiQuotaSeq = 0;
-async function refreshSharedAiQuota() {
-    const seq = ++_sharedAiQuotaSeq;
-    renderSharedAiQuotaNotes();
-    if (!isUsingSharedGeminiKey() || !isGoogleTeacherSignedIn()) return;
-    try {
-        const ref = doc(db, 'rateLimits', `user_${auth.currentUser.uid}_${sharedAiTodayKey()}`);
-        const snap = await getDoc(ref);
-        if (seq !== _sharedAiQuotaSeq) return;
-        const used = snap.exists() ? Math.max(0, Number(snap.data()?.count) || 0) : 0;
-        writeSharedAiUsedToday(Math.min(used, AI_SHARED_RATE_LIMIT.maxCalls));
-    } catch (e) {
-        console.info('[SharedAI] 讀不到伺服器的今日次數，改用這台電腦的紀錄', e?.code || e?.message);
-    }
-    renderSharedAiQuotaNotes();
-}
-
-function initSharedAiQuotaNotes() {
-    renderSharedAiQuotaNotes();
-    onAuthStateChanged(auth, () => { refreshSharedAiQuota(); });
-    document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') refreshSharedAiQuota(); // 跨過午夜也會更新
-    });
+function initPersonalAiKeyNotes() {
+    renderPersonalAiKeyNotes();
     window.addEventListener('storage', (e) => {
-        if (e.key === AI_SHARED_RATE_LIMIT.storageKey || e.key === 'aiSettings') renderSharedAiQuotaNotes();
-    });
-}
-
-async function callGeminiContent(payload, options = {}) {
-    const model = options.model || GEMINI_DEFAULT_MODEL;
-
-    if (isUsingSharedGeminiKey()) {
-        if (!isGoogleTeacherSignedIn()) {
-            showAiLoginRequired();
-            throw aiLoginRequiredError();
+        if (e.key === 'aiSettings') {
+            loadAISettings();
+            renderPersonalAiKeyNotes();
         }
-        try {
-            const result = await callGeminiFunction({
-                payload,
-                model,
-                feature: options.feature || 'AI 出題',
-                topic: String(options.topic || '').slice(0, 30),
-                classroom: classroomCode || ''
-            });
-            syncSharedAiRemaining(result.data?.quota?.remaining);
-            return result.data?.data;
-        } catch (err) {
-            // 後端擋下（沒登入／登入過期）→ 一律顯示中文登入提示，不顯示英文 Unauthenticated
-            if (err?.code === 'functions/unauthenticated') {
-                showAiLoginRequired();
-                throw aiLoginRequiredError();
-            }
-            // 🆕 [V4.5.1] 今天的 3 次已用完（後端在呼叫 Gemini 前就擋下）
-            if (err?.code === 'functions/resource-exhausted' && err?.details?.reason === 'daily-limit') {
-                syncSharedAiRemaining(0);
-                showAiQuotaUsedUpNotice(); // 🆕 [V4.7.17]
-                const quotaErr = new Error(AI_DAILY_QUOTA_MSG);
-                quotaErr.code = 'akailao/daily-limit';
-                throw quotaErr;
-            }
-            throw err;
-        } finally {
-            refreshSharedAiQuota(); // 🆕 [V4.7.2] 成功、失敗退回、被擋都以伺服器記帳為準更新提示
-        }
-    }
-
-    const apiKey = getActiveGeminiApiKey();
-    const response = await fetch(getGeminiApiUrl(apiKey, model), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
     });
-
-    if (!response.ok) {
-        const errorBody = await response.text();
-        const err = new Error(`Gemini API request failed with status ${response.status}`);
-        err.response = response;
-        err.status = response.status;
-        err.body = errorBody;
-        throw err;
-    }
-
-    return response.json();
 }
 
 async function fetchGeminiContent(payload, options = {}) {
-    const model = options.model || GEMINI_DEFAULT_MODEL;
-
-    if (!isUsingSharedGeminiKey()) {
-        return fetch(getGeminiApiUrl(getActiveGeminiApiKey(), model), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        });
-    }
-
-    try {
-        const data = await callGeminiContent(payload, options);
-        return {
-            ok: true,
-            status: 200,
-            json: async () => data,
-            text: async () => JSON.stringify(data)
-        };
-    } catch (err) {
-        // 🆕 [V4.5.0] 需要登入：直接丟出中文錯誤，讓各功能的 catch 顯示（不要被當成「API Key 認證失敗」）
-        if (err?.code === 'functions/unauthenticated') throw err;
-        if (err?.code === 'akailao/daily-limit') throw err;
-        const status = err.code === 'functions/resource-exhausted' ? 429 : 500;
-        const message = err.message || 'AI 服務暫時無法使用，請稍後再試。';
-        return {
-            ok: false,
-            status,
-            json: async () => ({ error: { message }, details: err.details || null }),
-            text: async () => JSON.stringify({ error: { message }, details: err.details || null })
-        };
-    }
+    return fetchGeminiWithModelFallback({
+        apiKey: getActiveGeminiApiKey(),
+        payload,
+        model: options.model || GEMINI_DEFAULT_MODEL,
+    });
 }
 
 // MODIFIED: Combined Dispatch Settings Global Object
@@ -9793,16 +9468,21 @@ function hideAISettingsModal() {
 }
 
 function saveAISettings() {
-    aiSettings.aiSource = aiSourceSelect.value;
-    aiSettings.geminiApiKey = geminiApiKeyInput.value.trim();
+    const key = (geminiApiKeyInput?.value || '').trim();
+    if (!looksLikeApiKey(key)) {
+        showMessage('請貼上完整的個人 Gemini API Key（用個人 Gmail 申請，不要用學校信箱）', 'error');
+        return;
+    }
+    aiSettings = normalizeAiSettings({ geminiApiKey: key });
     localStorage.setItem('aiSettings', JSON.stringify(aiSettings));
-    renderSharedAiQuotaNotes();
-    showMessage('AI 設定已儲存！', 'success');
+    window.__akailaoExtBridge?.onKeyChanged();
+    renderPersonalAiKeyNotes();
+    showMessage('個人 Gemini API Key 已儲存！', 'success');
     hideAISettingsModal();
 }
 
 /**
- * 顯示 API Key 引導模態框，讓使用者快速設定 API Key。
+ * 顯示 API Key 引導模態框，讓老師設定自己個人 Gmail 的免費 Gemini API Key。
  * @param {Function} [retryCallback] - 儲存成功後要執行的回呼（可用於重試 AI 操作）
  */
 function showApiKeyGuide(retryCallback) {
@@ -9814,68 +9494,12 @@ function showApiKeyGuide(retryCallback) {
     const testBtn = document.getElementById('api-key-guide-test-btn');
     const testResult = document.getElementById('api-key-test-result');
 
-    // 預填現有 Key，若是內建則使用遮罩
-    const currentKey = aiSettings.geminiApiKey?.trim() || '';
+    input.value = aiSettings.geminiApiKey?.trim() || '';
+    input.type = 'password'; // 🔒 防護：鎖定為 password 模式避免投影外露
+    renderPersonalAiKeyNotes();
 
-    // 🚀 MODIFIED v3.5.9: 極致嚴格且寬鬆並存的識別
-    // 🆕 MODIFIED v3.6.1: 若 bundle 未內建有效金鑰（教師下載版），任何輸入都不視為「內建」
-    const identifiesAsBuiltin = (val) => {
-        // 🆕 v3.6.1：無內建金鑰時，不走任何內建識別路徑
-        if (!hasValidBuiltinKey()) return false;
-
-        if (!val) return true;
-        const trimmed = val.trim();
-        const defaultKey = aiSettings.defaultGeminiApiKey || '';
-
-        // 1. 完全匹配（含預設佔位符）
-        if (trimmed === defaultKey ||
-            trimmed === '__' + 'GEMINI_API_KEY' + '__' ||
-            trimmed === '12345678' ||
-            trimmed === BUILTIN_KEY_MASK) return true;
-
-        // 2. 前綴匹配（用於偵測環境變數置換後的真實金鑰）
-        // 只要 trimmed 前缀 15 碼與目前的預設值前缀 15 碼相同，即視為內建
-        if (trimmed.length > 20 && defaultKey.length > 20 &&
-            trimmed.substring(0, 15) === defaultKey.substring(0, 15)) {
-            return true;
-        }
-
-        return false;
-    };
-
-    // 🆕 MODIFIED v3.6.1：下載版本無內建金鑰時，強制 isBuiltin=false，避免 UI 誤顯示遮罩值
-    const isBuiltin = hasValidBuiltinKey() && (identifiesAsBuiltin(currentKey) || aiSettings.aiSource === 'gemini-default');
-
-    if (isBuiltin) {
-        input.value = BUILTIN_KEY_MASK;
-    } else {
-        input.value = currentKey;
-    }
-    input.type = 'password'; // 🔒 絕對防護：強制鎖定為 password 模式
-    refreshSharedAiQuota(); // 🆕 [V4.7.2] 視窗上方顯示共用額度每天 3 次與今日剩餘
-
-    testResult.className ='hidden mt-2 flex items-center gap-2 text-xs font-medium px-3 py-2 rounded-lg';
+    testResult.className = 'hidden mt-2 flex items-center gap-2 text-xs font-medium px-3 py-2 rounded-lg';
     testResult.innerHTML = '';
-
-    const handleInput = () => {
-        const val = input.value.trim();
-        if (val === BUILTIN_KEY_MASK || val === '') return;
-
-        const builtin = identifiesAsBuiltin(val);
-        if (builtin && val !== '12345678') {
-            input.value = BUILTIN_KEY_MASK;
-            console.log("[AI Key Security] 即時偵測：發現內建金鑰，已加固遮蓋");
-        }
-    };
-
-    const onFocus = () => {
-        if (input.value === BUILTIN_KEY_MASK) {
-            input.value = '';
-        }
-    };
-
-    input.addEventListener('focus', onFocus);
-    input.addEventListener('input', handleInput);
 
     const hide = () => {
         modal.classList.add('hidden');
@@ -9883,35 +9507,24 @@ function showApiKeyGuide(retryCallback) {
         cancelBtn.removeEventListener('click', onCancel);
         closeBtn.removeEventListener('click', onCancel);
         testBtn.removeEventListener('click', onTest);
-        input.removeEventListener('focus', onFocus);
-        input.removeEventListener('input', handleInput);
+        input.removeEventListener('keydown', onKeydown);
     };
 
     const onSave = () => {
-        let key = input.value.trim();
-        // 如果是遮罩，則代表使用者想使用內建金鑰
-        if (key === BUILTIN_KEY_MASK) {
-            key = aiSettings.defaultGeminiApiKey;
-        }
+        const key = input.value.trim();
 
         if (!looksLikeApiKey(key)) {
-            showMessage('請貼上完整的 Gemini API Key（從 Google AI Studio 複製，中間不要有空格）', 'error');
+            showMessage('請貼上完整的 Gemini API Key（用個人 Gmail 到 Google AI Studio 複製，中間不要有空格）', 'error');
             input.focus();
             return;
         }
-        if (key === aiSettings.defaultGeminiApiKey || key === (import.meta.env.VITE_GEMINI_API_KEY || '__GEMINI_API_KEY__')) {
-            aiSettings.aiSource = 'gemini-default';
-        } else {
-            aiSettings.aiSource = 'gemini-custom';
-        }
-        aiSettings.geminiApiKey = key;
+        aiSettings = normalizeAiSettings({ geminiApiKey: key });
         localStorage.setItem('aiSettings', JSON.stringify(aiSettings));
-        // 同步更新 AI 設定畫面中的輸入框
-        if (geminiApiKeyInput) geminiApiKeyInput.value = key;
+        if (geminiApiKeyInput) geminiApiKeyInput.value = aiSettings.geminiApiKey;
         window.__akailaoExtBridge?.onKeyChanged();
         hide();
-        renderSharedAiQuotaNotes();
-        showMessage('✅ API Key 已儲存！', 'success');
+        renderPersonalAiKeyNotes();
+        showMessage('✅ 個人 API Key 已儲存！', 'success');
         if (typeof retryCallback === 'function') {
             setTimeout(retryCallback, 300);
         }
@@ -9920,11 +9533,7 @@ function showApiKeyGuide(retryCallback) {
     const onCancel = () => hide();
 
     const onTest = async () => {
-        let key = input.value.trim();
-        // 如果是遮罩，測試時使用內建金鑰
-        if (key === BUILTIN_KEY_MASK) {
-            key = aiSettings.defaultGeminiApiKey;
-        }
+        const key = input.value.trim();
 
         if (!looksLikeApiKey(key)) {
             testResult.className = 'mt-2 flex items-center gap-2 text-xs font-medium px-3 py-2 rounded-lg bg-red-50 text-red-700 border border-red-200';
@@ -9938,32 +9547,22 @@ function showApiKeyGuide(retryCallback) {
 
         const start = Date.now();
         try {
-            const res = await fetch(
-                getGeminiApiUrl(key),
-                {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        contents: [{ role: 'user', parts: [{ text: 'Hi' }] }],
-                        generationConfig: { maxOutputTokens: 1 }
-                    })
+            const res = await fetchGeminiWithModelFallback({
+                apiKey: key,
+                payload: {
+                    contents: [{ role: 'user', parts: [{ text: 'Hi' }] }],
+                    generationConfig: { maxOutputTokens: 1 }
                 }
-            );
+            });
             const elapsed = Date.now() - start;
             if (res.ok) {
                 testResult.className = 'mt-2 flex items-center gap-2 text-xs font-medium px-3 py-2 rounded-lg bg-green-50 text-green-700 border border-green-200';
                 testResult.innerHTML = `<i class="fas fa-check-circle"></i> ✅ API Key 有效！回應時間 ${elapsed}ms，可以使用`;
-                // 自動儲存有效的 Key，並判斷是否為預設值
-                if (key === aiSettings.defaultGeminiApiKey || key === (import.meta.env.VITE_GEMINI_API_KEY || '__GEMINI_API_KEY__')) {
-                    aiSettings.aiSource = 'gemini-default';
-                } else {
-                    aiSettings.aiSource = 'gemini-custom';
-                }
-                aiSettings.geminiApiKey = key;
+                aiSettings = normalizeAiSettings({ geminiApiKey: key });
                 localStorage.setItem('aiSettings', JSON.stringify(aiSettings));
-                if (geminiApiKeyInput) geminiApiKeyInput.value = key;
+                if (geminiApiKeyInput) geminiApiKeyInput.value = aiSettings.geminiApiKey;
                 window.__akailaoExtBridge?.onKeyChanged();
-                renderSharedAiQuotaNotes();
+                renderPersonalAiKeyNotes();
                 saveBtn.textContent = '✅ 已驗證，儲存並繼續';
                 saveBtn.classList.add('from-green-500', 'to-green-600');
                 saveBtn.classList.remove('from-blue-600', 'to-purple-600');
@@ -10002,7 +9601,7 @@ function showApiKeyGuide(retryCallback) {
     cancelBtn.addEventListener('click', onCancel);
     closeBtn.addEventListener('click', onCancel);
     testBtn.addEventListener('click', onTest);
-    input.addEventListener('keydown', onKeydown, { once: true });
+    input.addEventListener('keydown', onKeydown);
 
     // 重置儲存按鈕外觀
     saveBtn.innerHTML = '<i class="fas fa-save mr-1"></i> 儲存並繼續';
@@ -10014,80 +9613,34 @@ function showApiKeyGuide(retryCallback) {
 }
 
 /**
- * 檢查 API KEY 是否已設定並符合基本格式要求
- * 如果未設定或格式明顯錯誤，顯示警告訊息並打開 AI 設定模態框
- * @returns {boolean} 如果 API KEY 通過基本檢查返回 true，否則返回 false
+ * 🆕 [V4.12.0] 全面檢查老師是否已設定個人帳號的免費 Gemini API Key（網站與擴充套件一致，不提供內建共用金鑰）
+ * @param {Function} [retryCallback] - 設定完成後可自動接續執行的回呼
+ * @returns {boolean}
  */
-function checkAPIKey() {
-    // 🆕 [V4.3.4] 擴充套件側邊欄：沒有自己的金鑰就請老師先設定
-    if (IN_EXTENSION_PANEL && !hasOwnGeminiKey()) {
-        showMessage('🔑 擴充套件使用你自己的免費 Gemini 金鑰，請先完成設定（用個人 Gmail 申請，不要用學校信箱）。', 'warning', 8000);
-        showApiKeyGuide();
-        return false;
+function checkAPIKey(retryCallback) {
+    if (hasOwnGeminiKey()) return true;
+
+    const apiKey = (aiSettings.geminiApiKey || '').trim();
+    if (!apiKey) {
+        showMessage('🔑 AI 產題全面改用您個人 Gmail 申請的免費 Gemini API Key（不內建共用金鑰），請先完成設定！', 'warning', 8000);
+    } else {
+        showMessage(`❌ API KEY 格式不完整（目前 ${apiKey.length} 個字元），請從 Google AI Studio 重新複製完整的個人金鑰。`, 'error', 8000);
     }
-    if (aiSettings.aiSource !== 'gemini-custom') return true;
-
-    const apiKey = aiSettings.geminiApiKey?.trim();
-
-    // 檢查是否為空或預設值
-    if (!apiKey || apiKey === '12345678' || apiKey === aiSettings.defaultGeminiApiKey) {
-        // 🆕 MODIFIED v3.6.1：只有在 bundle 有有效內建金鑰時，才放行「等於內建值」的情況
-        // - 線上版（部署到 GitHub Pages）：有內建金鑰 → 放行，讓試用者免設定即可用
-        // - 教師下載版（透過 set.html）：無內建金鑰 → 強制提示老師設定自己的 Gemini Key
-        if (hasValidBuiltinKey() && apiKey === aiSettings.defaultGeminiApiKey) return true;
-
-        const errorMsg = '⚠️ 請先在 AI 設定中填寫您的 Google AI Studio API Key！';
-        console.error('[API KEY 驗證]', errorMsg, { currentKey: apiKey || '(空值)' });
-        showMessage(errorMsg, 'warning');
-        // 顯示訊息後立即打開設定框（訊息 z-index 更高，不會被遮擋）
-        showAISettingsModal();
-        return false;
-    }
-
-    // 檢查基本格式（🆕 [V4.4.1] 不再要求特定開頭；長度與空白檢查交給 looksLikeApiKey）
-    if (!looksLikeApiKey(apiKey)) {
-        const errorMsg = `❌ API KEY 格式不完整（目前 ${apiKey.length} 個字元），請從 Google AI Studio 重新複製完整的金鑰。`;
-        console.error('[API KEY 驗證] 格式檢查失敗:', {
-            errorType: 'KEY_TOO_SHORT',
-            expectedMinLength: 30,
-            actualLength: apiKey.length,
-            keyPreview: apiKey.substring(0, 10) + '...',
-            message: errorMsg
-        });
-        showMessage(errorMsg, 'error');
-        // 顯示訊息後立即打開設定框（訊息 z-index 更高，不會被遮擋）
-        showAISettingsModal();
-        return false;
-    }
-
-    return true;
+    showApiKeyGuide(retryCallback);
+    return false;
 }
 
 function loadAISettings() {
-    // 共用 Gemini 已改走 Cloud Functions proxy，公開版不再需要前端內建 Gemini Key。
-    const fallbackKey = '';
-
     const savedSettings = localStorage.getItem('aiSettings');
     if (savedSettings) {
         try {
-            const parsedSettings = JSON.parse(savedSettings);
-            if (parsedSettings.aiSource) aiSettings.aiSource = parsedSettings.aiSource;
-            // MODIFIED: If geminiApiKey is empty after loading, set default.
-            aiSettings.geminiApiKey = parsedSettings.geminiApiKey || fallbackKey;
-            // 自動判斷是否為內建，校正來源狀態
-            if (!parsedSettings.geminiApiKey || parsedSettings.geminiApiKey === aiSettings.defaultGeminiApiKey || parsedSettings.geminiApiKey === (import.meta.env.VITE_GEMINI_API_KEY || '__GEMINI_API_KEY__')) {
-                aiSettings.aiSource = 'gemini-default';
-            }
+            aiSettings = normalizeAiSettings(JSON.parse(savedSettings));
         } catch (e) {
             console.error("Failed to parse AI settings from localStorage:", e);
-            // If parsing fails, set default API key
-            aiSettings.geminiApiKey = fallbackKey;
-            aiSettings.aiSource = 'gemini-default';
+            aiSettings = normalizeAiSettings(null);
         }
     } else {
-        // If no settings are saved at all, set default API key
-        aiSettings.geminiApiKey = fallbackKey;
-        aiSettings.aiSource = 'gemini-default';
+        aiSettings = normalizeAiSettings(null);
     }
 }
 
@@ -13579,7 +13132,6 @@ function setupEventListeners() {
 
         const textResponses = allStudentResponses.filter(r => currentInteractionMode === 'text_input' && r.answer && r.answer.trim()).map(r => r.answer);
         if (textResponses.length === 0) return showMessage('目前沒有文字回答可供 AI 分析。', 'info');
-        if (!reserveSharedAiCall('AI 文字分析')) return;
         const aiSummaryModal = document.getElementById('ai-summary-modal');
         const aiLoadingSpinner = document.getElementById('ai-loading-spinner');
         const aiSummaryResultList = document.getElementById('ai-summary-result-list');
@@ -13599,6 +13151,12 @@ function setupEventListeners() {
                 console.error(`[AI 文字分析] API 錯誤 ${response.status}:`, errorBody);
                 if (response.status === 400) {
                     throw new Error('❌ API KEY 無效或格式錯誤，請檢查您的 Google AI Studio API Key 設定！');
+                }
+                if (response.status === 401 || response.status === 403 || response.status === 429) {
+                    let parsedErr = {};
+                    try { parsedErr = JSON.parse(errorBody); } catch (_) { }
+                    const keyDiag = diagnoseGeminiKeyError(response.status, parsedErr, getActiveGeminiApiKey());
+                    throw new Error(`🔒 ${keyDiag.title}\n建議：${keyDiag.advice}`);
                 }
                 throw new Error(`API request failed: ${response.status}`);
             }
@@ -13638,7 +13196,7 @@ function setupEventListeners() {
     document.getElementById('attendance-export-csv-btn')?.addEventListener('click', exportAttendanceCsv);
     aiSettingsModalCloseBtn.addEventListener('click', hideAISettingsModal);
     saveAiSettingsBtn.addEventListener('click', saveAISettings);
-    aiSourceSelect.addEventListener('change', (e) => geminiApiKeyGroup.classList.toggle('hidden', e.target.value !== 'gemini-custom'));
+    if (geminiApiKeyGroup) geminiApiKeyGroup.classList.remove('hidden');
 
     // New: URL/HTML Dispatch Settings Modal listeners.
     document.getElementById('url-dispatch-settings-btn').addEventListener('click', showUrlDispatchSettingsModal);
@@ -14012,7 +13570,6 @@ function setupEventListeners() {
             showMessage('出題數量必須介於 1 到 10 之間！', 'error');
             return;
         }
-        if (!reserveSharedAiCall('AI 選擇題出題')) return;
 
         // Show loading state
         aiGenerateMcBtn.disabled = true;
@@ -14144,7 +13701,6 @@ function setupEventListeners() {
             showMessage('項目數量必須介於 3 到 10 之間！', 'error');
             return;
         }
-        if (!reserveSharedAiCall('AI 排序題出題')) return;
 
         // Show loading state
         aiGenerateSeqBtn.disabled = true;
@@ -14269,7 +13825,6 @@ function setupEventListeners() {
             showMessage('配對數量必須介於 3 到 10 之間！', 'error');
             return;
         }
-        if (!reserveSharedAiCall('AI 配對題出題')) return;
 
         // Show loading state
         aiGenerateMatchBtn.disabled = true;
@@ -14435,8 +13990,8 @@ function setupEventListeners() {
         // 備援提示：請使用者直接按 Ctrl+V
         showMessage('💡 請直接在此頁面按 Ctrl+V 貼上剪貼簿的截圖', 'info', 3500);
     });
-    // 🆕 [V4.7.2] 各 AI 按鈕下方固定顯示「共用 AI 每天 3 次、今天還剩 N 次」
-    initSharedAiQuotaNotes();
+    // 🆕 [V4.12.0] 各 AI 按鈕下方固定顯示「個人免費 Gemini 金鑰」設定狀態與快速設定入口
+    initPersonalAiKeyNotes();
 
     // 🆕 [V4.7.0] (2.5) 擷取 Chrome 分頁／視窗畫面＋框選（同擴充套件的截圖出題，網站也能用）
     const captureTabBtn = document.getElementById('ai-reading-capture-tab-btn');
@@ -21196,7 +20751,6 @@ async function recognizeQuizImages(composerId, targetTextareaId, mode) {
     }
     const textarea = document.getElementById(targetTextareaId);
     if (!textarea) return;
-    if (!reserveSharedAiCall(`AI 辨識題目（${mode === 'tf' ? '是非題' : '選擇題'}）`)) return;
 
     const btn = document.getElementById(`${composerId}-recognize-image-btn`);
     const originalHtml = btn ? btn.innerHTML : '';
@@ -21266,6 +20820,12 @@ async function recognizeQuizImages(composerId, targetTextareaId, mode) {
             console.error(`[QuizRecognize:${composerId}] API ${response.status}:`, errorBody);
             if (response.status === 400) throw new Error('❌ API KEY 無效或圖片不支援');
             if (response.status === 413) throw new Error('❌ 圖片檔案過大，請減少數量');
+            if (response.status === 401 || response.status === 403 || response.status === 429) {
+                let parsedErr = {};
+                try { parsedErr = JSON.parse(errorBody); } catch (_) { }
+                const keyDiag = diagnoseGeminiKeyError(response.status, parsedErr, getActiveGeminiApiKey());
+                throw new Error(`🔒 ${keyDiag.title}\n建議：${keyDiag.advice}`);
+            }
             throw new Error(`AI 請求失敗：${response.status}`);
         }
         const result = await response.json();
@@ -21472,7 +21032,6 @@ async function generatePIRLSQuestions(opts) {
         showMessage('請輸入出題要求或上傳至少一張圖片！', 'error');
         return;
     }
-    if (!reserveSharedAiCall('AI 閱讀測驗出題')) return;
 
     // 🆕 NEW [v3.8.2] A-3: 讀取課綱對齊選項，組成 prompt 增益指引
     const grade = (document.getElementById('ai-reading-grade-select') || {}).value || '';
@@ -21689,9 +21248,12 @@ ${READING_GUIDE_PROMPT}`;
             if (response.status === 413) {
                 throw new Error('❌ 圖片檔案過大，請減少圖片數量或使用較小的截圖後再試！');
             }
-            // 🆕 [V4.3.0] 額度用完時給老師看得懂的說明（原本只顯示 status 500）
-            if (response.status === 429 || /credits are depleted|RESOURCE_EXHAUSTED|quota/i.test(errorBody)) {
-                throw new Error('❌ 共用 AI 額度目前已用完，請稍後再試，或在「AI 設定」改用自己的 Gemini API Key。');
+            // 🆕 [V4.12.0] 全面改用老師個人金鑰：依 Google 回傳原因提供具體診斷
+            if (response.status === 401 || response.status === 403 || response.status === 429 || /credits are depleted|RESOURCE_EXHAUSTED|quota/i.test(errorBody)) {
+                let parsedErr = {};
+                try { parsedErr = JSON.parse(errorBody); } catch (_) { }
+                const keyDiag = diagnoseGeminiKeyError(response.status, parsedErr, getActiveGeminiApiKey());
+                throw new Error(`🔒 ${keyDiag.title}\n建議：${keyDiag.advice}`);
             }
             throw new Error(`AI API request failed with status ${response.status}`);
         }
